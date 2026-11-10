@@ -205,6 +205,15 @@
      gap. */
   .modal{background:var(--cream,#F9F7F5);position:relative;width:100%;max-width:580px;max-height:92vh;overflow-y:auto;border-radius:16px 16px 0 0;box-shadow:0 -10px 40px rgba(0,0,0,.3)}
   .modal::before{content:"";position:absolute;inset:0;background:#F9F7F5;border-radius:inherit;z-index:0;}
+  /* MP-1045. The sheet above only covers the first screenful, and below it the
+     modal's own colour (the template's paper) showed: a second colour that
+     began wherever each card's content happened to scroll. One colour now, on
+     the modal itself, laid over ALL of its scrolling content (local), with
+     ivory underneath for when the template has not loaded. */
+  .modal{background-color:#F9F7F5;
+    background-image:linear-gradient(var(--cream,#F9F7F5),var(--cream,#F9F7F5));
+    background-attachment:local;}
+  .modal::before{background:transparent;}
   .modal > *{position:relative;z-index:1;}
   @media(min-width:640px){.modal{border-radius:12px}}
   /* 16/10 of a 580px modal is 362px of image before a word of text, which is
@@ -357,11 +366,12 @@
 .heart.tap:hover{transform:scale(1.08);}
 .cnote{margin-top:8px;font-size:11.5px;line-height:1.5;color:#4B5244;font-style:italic;
   background:#F4F1EC;border-radius:6px;padding:7px 9px;text-align:left;}
-.cnote .q{font-family:"Instrument Serif",serif;font-size:15px;margin-right:2px;}
+/* MP-1049: the marks sit against the words; their 2px margins read as spaces. */
+.cnote .q{font-family:"Instrument Serif",serif;font-size:15px;margin-right:0;}
 /* MP-419. The opening mark had a 2px right margin and no closing mark at all,
    which read as a space after the quote and no quote at the end. The closing
    one mirrors it. */
-.cnote .q.close{margin-right:0;margin-left:2px;}
+.cnote .q.close{margin-right:0;margin-left:0;}
 .cta-row.col{flex-direction:column;gap:7px;align-items:stretch;}
 .ipurch{display:flex;align-items:center;justify-content:center;gap:6px;font-size:11px;color:#8C7D6E;cursor:pointer;}
 .ipurch input{accent-color:#4B5244;cursor:pointer;}
@@ -1955,7 +1965,10 @@ function renderCard(t){
   /* MP-1036: with the pill gone the heart is the only mark of the couple's
      pick, so experiences (favourites since MP-1019) carry it too. In preview
      it toggles gifts and funds only; experiences are toggled on the dashboard. */
-  const heart = (t.kind!=="experience" || t.mostWanted)
+  /* MP-1036 (11/6) / MP-1047. A guest cannot use an empty heart, so guests see
+     a heart only where the couple marked a favourite, on every kind of card.
+     In preview the couple still sees every heart, to mark their picks. */
+  const heart = (state.preview ? (t.kind!=="experience" || t.mostWanted) : t.mostWanted)
     ? '<div class="'+heartCls+'"'+heartClick+' title="'+(t.mostWanted?'Most wanted':'Mark as most wanted')+'">'
       + '<svg width="17" height="17" viewBox="0 0 24 24" fill="'+heartFill+'" stroke="#A9BDC4" stroke-width="1.8">'
       + '<path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1-1.1a5.5 5.5 0 0 0-7.8 7.8l1.1 1L12 21l7.7-7.6 1.1-1a5.5 5.5 0 0 0 0-7.8z"/>'
@@ -2382,6 +2395,8 @@ function showFlow(inner, variant){
   let n = el("flow-modal");
   if(!n){ n = document.createElement("div"); n.id="flow-modal"; document.body.appendChild(n); }
   n.className = "modal-wrap show";
+  // MP-1048: the page behind stays put while this is open, as for the details.
+  document.body.style.overflow = "hidden";
   n.innerHTML = '<div class="modal-card'+(variant?" "+variant:"")+'" onclick="event.stopPropagation()">'
     + '<button class="m-x" onclick="closeFlow()" aria-label="Close">'
     + '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18M6 6l12 12"/></svg>'
@@ -2391,6 +2406,7 @@ function showFlow(inner, variant){
 function closeFlow(){
   const n = el("flow-modal");
   if(n){ n.className = "modal-wrap"; n.innerHTML = ""; }
+  document.body.style.overflow = "";
   // Nothing was submitted, so the gift is not purchased. MP-938.
   clearPendingPurchaseBox();
 }
@@ -2547,7 +2563,7 @@ function openAddTracking(id){
   showFlow(
       '<h3 class="serif m-title">Add Tracking</h3>'
     + img
-    + '<p class="m-body">Already bought this? Add the tracking so '+esc(coupleLabel())+'<br>can follow it on its way.</p>'
+    + '<p class="m-body">Already bought this? Add the tracking so '+esc(coupleLabel())+' can follow it on its way.</p>'
     + '<div class="m-form">'
     +   '<label>The name you used</label>'
     +   '<input id="tk-name" type="text" placeholder="e.g. Elizabeth Johnson">'
@@ -2565,7 +2581,7 @@ function submitTracking(id, shipOverride, confirmed){
   const name=(el("tk-name")||{}).value ? el("tk-name").value.trim() : (state.tkName||"");
   const num =(el("tk-num") ||{}).value ? el("tk-num").value.trim()  : (state.tkNum||"");
   const ship= shipOverride !== undefined ? shipOverride : (((el("tk-ship")||{}).value)||"");
-  if(!name){ toastPreview("Add the name you used", true); return; }
+  if(!name){ toastPreview("Please add the name you used.", true); return; }
   if(!num){  toastPreview("Add a tracking number", true); return; }
   // Remembered so the carrier question can resubmit after the form is replaced.
   state.tkName = name; state.tkNum = num;
@@ -2663,10 +2679,10 @@ function openOffline(id, box){
     +   '<label>Shipping Method</label>'
     +   '<select id="g-ship">'+shipOptionsHtml()+'</select>'
     +   '<label>Tracking Number</label>'
-    +   '<input id="g-track" type="text" placeholder="Don\'t have it yet? Leave blank, you can add it later">'
+    +   '<input id="g-track" type="text" placeholder="Optional, you can add it later">'
     +   '<label>A Note For The Couple</label>'
     +   '<textarea id="g-note" rows="3" placeholder="Congratulations!"></textarea>'
-    +   '<button class="m-cta dark" id="off-submit" onclick="submitOffline(\''+t.id+'\')">Save and Go Back to Registry</button>'
+    +   '<button class="m-cta dark" id="off-submit" onclick="submitOffline(\''+t.id+'\')">Save and go back to registry</button>'
     + '</div>',
     "sage"
   );
@@ -2677,7 +2693,7 @@ function submitOffline(id){
   const last =(el("g-last").value||"").trim();
   const note =(el("g-note").value||"").trim();
   const name =[first,last].filter(Boolean).join(" ");
-  if(!name){ toastPreview("Please add your name", true); return; }
+  if(!name){ toastPreview("Please add your name.", true); return; }
   const btn=el("off-submit"); btn.disabled=true; btn.innerHTML='<span class="spinner"></span> Saving…';
   fetch(RENDER_API+"/registry/items/mark-purchased-offline",{
     method:"POST", headers:{"Content-Type":"application/json"},
@@ -2699,7 +2715,7 @@ function submitOffline(id){
       closeFlow(); toastPreview("Thank you! The couple has been told."); load();
     })
    .catch(err=>{
-     btn.disabled=false; btn.innerHTML="Save and Go Back to Registry";
+     btn.disabled=false; btn.innerHTML="Save and go back to registry";
      console.error("mark-purchased-offline failed:", err);
      toastPreview((err && err.message && err.message!=="save failed")
        ? ("Couldn't save that. "+err.message) : "Couldn't save that", true);
@@ -2878,6 +2894,7 @@ async function submitContribution(){
   if(amount_cents<min){ alert("Minimum contribution is "+fmt(min)+"."); return; }
   if(!name){ alert("Please enter your name."); return; }
   if(!email){ alert("Please enter your email."); return; }
+  if(!looksLikeEmail(email)){ alert("Please enter a valid email address."); return; }
   const btn=el("g-submit"); btn.disabled=true; btn.innerHTML='<span class="spinner"></span> Redirecting to Stripe…';
   try{
     const ret=retUrl(), sep=ret.includes("?")?"&":"?";
@@ -2953,6 +2970,7 @@ async function submitExp(){
   } else { amount_cents=exp.cost_cents||0; }
   if(!name){ alert("Please enter your name."); return; }
   if(!email){ alert("Please enter your email."); return; }
+  if(!looksLikeEmail(email)){ alert("Please enter a valid email address."); return; }
   const btn=el("e-submit"); btn.disabled=true; btn.innerHTML='<span class="spinner"></span> Redirecting to Stripe…';
   try{
     const ret=retUrl(), sep=ret.includes("?")?"&":"?";
@@ -2972,7 +2990,23 @@ async function submitExp(){
 function openModal(k){ el(k+"-scrim").classList.add("open"); document.body.style.overflow="hidden"; }
 function closeModal(k){ el(k+"-scrim").classList.remove("open"); document.body.style.overflow=""; }
 function retUrl(){ return state.slug ? (location.origin+location.pathname) : (location.origin+location.pathname+"?id="+encodeURIComponent(state.registryId)); }
-async function errText(res){ const t=await res.text(); try{ return JSON.parse(t).detail||t; }catch(e){ return t; } }
+/* MP-1035. A rejected request can carry its reason as a LIST of objects (the
+   backend's field checks), which printed as "[object Object]": the tester's
+   email "test" was refused before Stripe was ever reached. Every shape now
+   becomes a sentence a guest can act on. */
+async function errText(res){
+  const t=await res.text(); let d;
+  try{ d=JSON.parse(t).detail; }catch(e){ return t||("Error "+res.status); }
+  if(typeof d==="string") return d;
+  if(Array.isArray(d)){
+    if(d.some(x=>x && Array.isArray(x.loc) && x.loc.join(".").includes("email"))) return "Please enter a valid email address.";
+    const msgs=d.map(x=>x && (x.msg||x.message)).filter(Boolean);
+    return msgs.length ? msgs.join(". ") : "Please check your details and try again.";
+  }
+  if(d && typeof d==="object") return d.message||d.msg||"Please check your details and try again.";
+  return t||("Error "+res.status);
+}
+const looksLikeEmail = v => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v);
 
 /* ─── Password gate & notices ───────────────────────── */
 function renderGate(title, invalid){
