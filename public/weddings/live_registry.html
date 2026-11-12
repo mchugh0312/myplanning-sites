@@ -1959,16 +1959,19 @@ function renderCard(t){
   // Most-wanted heart (top-right). In preview it's a toggle; for guests it's
   // just an indicator of what the couple wants most.
   const heartFill = t.mostWanted ? '#A9BDC4' : 'none';
-  const heartCls  = 'heart' + (t.mostWanted ? ' on' : '') + (state.preview && t.kind!=="experience" ? ' tap' : '');
-  const heartClick = (state.preview && t.kind!=="experience")
+  /* MP-1047 (11/10). In preview every card's heart toggles, experiences
+     included: they have been favourites since MP-1019, and toggleWanted
+     saves them through their own endpoint. */
+  const heartCls  = 'heart' + (t.mostWanted ? ' on' : '') + (state.preview ? ' tap' : '');
+  const heartClick = state.preview
     ? ' onclick="event.stopPropagation();toggleWanted(\''+t.id+'\')"' : '';
   /* MP-1036: with the pill gone the heart is the only mark of the couple's
      pick, so experiences (favourites since MP-1019) carry it too. In preview
      it toggles gifts and funds only; experiences are toggled on the dashboard. */
   /* MP-1036 (11/6) / MP-1047. A guest cannot use an empty heart, so guests see
      a heart only where the couple marked a favourite, on every kind of card.
-     In preview the couple still sees every heart, to mark their picks. */
-  const heart = (state.preview ? (t.kind!=="experience" || t.mostWanted) : t.mostWanted)
+     In preview the couple sees every heart, on every card, to mark picks. */
+  const heart = (state.preview || t.mostWanted)
     ? '<div class="'+heartCls+'"'+heartClick+' title="'+(t.mostWanted?'Most wanted':'Mark as most wanted')+'">'
       + '<svg width="17" height="17" viewBox="0 0 24 24" fill="'+heartFill+'" stroke="#A9BDC4" stroke-width="1.8">'
       + '<path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1-1.1a5.5 5.5 0 0 0-7.8 7.8l1.1 1L12 21l7.7-7.6 1.1-1a5.5 5.5 0 0 0 0-7.8z"/>'
@@ -2027,11 +2030,15 @@ function toggleWanted(id){
   const before = t.mostWanted;
   t.mostWanted = !before;      // optimistic
   render();
-  fetch(RENDER_API+"/registry/items/"+encodeURIComponent(id), {
+  // Experiences live in their own table (MP-1047); gifts and funds are items.
+  const path = t.kind==="experience" ? "/registry/experiences/" : "/registry/items/";
+  fetch(RENDER_API+path+encodeURIComponent(id), {
     method:"PATCH", headers:{"Content-Type":"application/json"},
     body: JSON.stringify({ is_most_wanted: t.mostWanted })
-  }).then(r=>{ if(!r.ok) throw new Error("save failed"); toastPreview(t.mostWanted?"Marked most wanted":"Removed from most wanted"); })
-   .catch(()=>{ t.mostWanted = before; render(); toastPreview("Couldn't save that", true); });
+  }).then(r=>{ if(!r.ok) throw new Error("save failed");
+       if(t.raw) t.raw.is_most_wanted = t.mostWanted;
+       toastPreview(t.mostWanted?"Marked as a favorite.":"Removed from favorites."); })
+   .catch(()=>{ t.mostWanted = before; render(); toastPreview("Couldn't save that. Please try again.", true); });
 }
 
 /* ─── Preview: drag to reorder ───────────────────────────────
@@ -2922,7 +2929,9 @@ function openExp(id, direct){
   const pct = cost>0?Math.min(100,Math.round((received/cost)*100)):0;
 
   const form = expIsFunded(exp)
-    ? '<div class="hint" style="text-align:left;margin:10px 0 0;font-size:13px">Fully funded, thank you! The couple has this one covered.</div>'
+    /* MP-1040 (11/10): centred, like the same line on a closed cash fund; it
+       was the one hint on the page set to the left. */
+    ? '<div class="hint" style="margin:10px 0 0;font-size:13px">Fully funded, thank you! '+esc(coupleLabel())+' have this one covered.</div>'
     : stripeOk ?
       ((exp.allow_partial
         ? '<div class="field"><label>Your contribution ($)</label><input type="number" id="e-amt" min="'+(min/100)+'" step="1" value="'+Math.max(25,Math.round(min/100))+'"></div>'
