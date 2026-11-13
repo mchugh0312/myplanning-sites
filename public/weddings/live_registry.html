@@ -810,6 +810,21 @@ html.mp-skin-wait::before{
 </head>
 <body>
   <div id="banner" class="banner"></div>
+  <!-- MP-992: shown only when partner photos are being blocked (see the script at the end). -->
+  <div id="photo-note" role="status" hidden
+       style="max-width:1100px;margin:8px auto 0;padding:8px 36px 8px 14px;position:relative;
+              font-size:12.5px;line-height:1.5;color:var(--muted,#8C7D6E);
+              background:rgba(169,189,196,0.14);border:1px solid rgba(169,189,196,0.45);border-radius:4px">
+    Some experience photos are hidden by your browser&rsquo;s privacy or ad-blocking settings.
+    Our experiences come directly from our travel partners, so allowing myplanning.ai will show them.
+    <button type="button" id="photo-note-how" onclick="mpTogglePhotoSteps()" aria-expanded="false"
+            style="border:none;background:none;padding:0;margin-left:4px;cursor:pointer;font:inherit;
+                   color:var(--olive,#4B5244);text-decoration:underline;font-weight:600">Show me how</button>
+    <div id="photo-note-steps" hidden style="margin-top:8px;color:var(--ink,#121212)"></div>
+    <button type="button" aria-label="Dismiss" onclick="mpDismissPhotoNote()"
+            style="position:absolute;top:4px;right:6px;border:none;background:none;cursor:pointer;
+                   font-size:16px;line-height:1;color:var(--muted,#8C7D6E);padding:4px">&times;</button>
+  </div>
   <div id="app"><div class="center-load"><span class="spinner"></span></div></div>
 
   <!-- Filter drawer -->
@@ -3044,6 +3059,87 @@ function renderNotice(title,sub){ el("app").innerHTML='<div class="gate"><div cl
     if (document.body) add(); else document.addEventListener('DOMContentLoaded', add);
     window.addEventListener('scroll', check, { passive: true });
   } catch (e) {}
+})();
+
+/* MP-992 (11/12). Experience photos from our travel partners (Viator, served
+   from TripAdvisor's image servers) are blocked by some privacy and ad-block
+   add-ons (Privacy Badger, Adblock Plus) and strict tracking protection.
+   Nothing on the page can see which add-on is installed, so this watches the
+   photos themselves: if a partner photo fails to load while the page's other
+   photos load fine, the cause is almost certainly a blocker, and one quiet
+   line explains it (no pop-up). Dismissed once, it stays dismissed. Guests
+   whose photos load normally never see it. Each failed photo still shows the
+   "Photo coming soon" panel as before. */
+(function(){
+  var PARTNER = /(^|\.)(tripadvisor\.com|tacdn\.com|viator\.com|viatorcdn\.com)$/i;
+  var KEY = "mpPhotoNoteDismissed";
+  var partnerFailed = false;
+  function host(src){ try { return new URL(src, location.href).hostname; } catch(e){ return ""; } }
+  function dismissed(){ try { return localStorage.getItem(KEY) === "1"; } catch(e){ return false; } }
+  function othersLoad(){
+    var imgs = document.images;
+    for (var i = 0; i < imgs.length; i++) {
+      var im = imgs[i], src = im.currentSrc || im.src || "";
+      if (!src || /^data:/.test(src) || PARTNER.test(host(src))) continue;
+      if (im.complete && im.naturalWidth > 0) return true;
+    }
+    return false;
+  }
+  function maybeShow(){
+    if (!partnerFailed || dismissed()) return;
+    var note = document.getElementById("photo-note");
+    if (!note || !note.hidden) return;
+    if (othersLoad()) { note.hidden = false; return; }
+    // Other photos may still be loading: look again shortly (a few times).
+    var tries = 0, t = setInterval(function(){
+      tries++;
+      if (othersLoad()) { clearInterval(t); if (!dismissed()) note.hidden = false; }
+      else if (tries > 10) clearInterval(t);
+    }, 800);
+  }
+  // Image errors do not bubble, but they can be caught on the way down.
+  document.addEventListener("error", function(e){
+    var el = e.target;
+    if (!el || el.tagName !== "IMG") return;
+    if (PARTNER.test(host(el.getAttribute("src") || ""))) { partnerFailed = true; maybeShow(); }
+  }, true);
+  /* "Show me how": short steps for the browser in use first, then the
+     common blocking add-ons. Nothing can tell which add-on it is, so the
+     add-on steps are listed together; each ends with "reload this page". */
+  function browserSteps(){
+    var ua = navigator.userAgent || "";
+    var iOS = /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
+    if (/Firefox|FxiOS/.test(ua)) return ["Firefox", iOS
+      ? "Tap the menu (three lines), then Settings, then Tracking Protection, and choose Standard. Reload this page."
+      : "Click the shield icon at the left of the address bar and switch Enhanced Tracking Protection off for this site. Reload this page."];
+    if (navigator.brave) return ["Brave", "Click the lion icon at the right of the address bar and turn Shields down for this site. Reload this page."];
+    if (/Edg\//.test(ua)) return ["Edge", "Click the padlock at the left of the address bar and set Tracking prevention for this site to Off. Reload this page."];
+    if (iOS) return ["Safari on iPhone or iPad", "Tap the page settings button (aA or the icon at the left of the address bar), then turn off content blockers (\u201cTurn off Content Blockers\u201d or Website Settings). The page reloads."];
+    if (/Safari/.test(ua) && !/Chrome|CriOS/.test(ua)) return ["Safari on a Mac", "Choose Safari, then Settings for This Website (or Settings, then Websites, then Content Blockers), and turn content blockers off for myplanning.ai. Reload this page."];
+    return null;
+  }
+  window.mpTogglePhotoSteps = function(){
+    var box = document.getElementById("photo-note-steps");
+    var btn = document.getElementById("photo-note-how");
+    if (!box) return;
+    if (!box.hidden) { box.hidden = true; if (btn) { btn.textContent = "Show me how"; btn.setAttribute("aria-expanded", "false"); } return; }
+    var b = browserSteps();
+    var li = function(title, text){ return '<li style="margin:4px 0"><strong>' + title + ':</strong> ' + text + '</li>'; };
+    box.innerHTML =
+      '<ol style="margin:0;padding-left:18px">'
+      + (b ? li("In " + b[0], b[1]) : "")
+      + li("If you use an ad blocker (Adblock Plus, uBlock Origin, AdGuard)", "click its icon in your browser toolbar and turn it off, or pause it, for myplanning.ai. Reload this page.")
+      + li("If you use Privacy Badger", "click its icon and choose \u201cDisable for this site\u201d. Reload this page.")
+      + '</ol>'
+      + '<div style="margin-top:6px;color:var(--muted,#8C7D6E)">This only affects myplanning.ai; your settings stay as they are everywhere else.</div>';
+    box.hidden = false;
+    if (btn) { btn.textContent = "Hide steps"; btn.setAttribute("aria-expanded", "true"); }
+  };
+  window.mpDismissPhotoNote = function(){
+    try { localStorage.setItem(KEY, "1"); } catch(e){}
+    var note = document.getElementById("photo-note");
+    if (note) note.hidden = true;
+  };
 })();
 </script>
 </body>
