@@ -2512,7 +2512,16 @@ function openFromHash(){
   try{
     const m = /^#gift-(.+)$/.exec(location.hash || "");
     if(!m) return;
-    openDetail(decodeURIComponent(m[1]));
+    /* A cash fund's link opened the gift card, which offers "Mark as
+       purchased". The link carries only the id, so the kind is read here,
+       by the same rule the cards use, and the fund opens the way its own
+       Contribute button opens it: straight to the payment choices. A fund
+       that is already fully funded opens without them, like its card. */
+    const id = decodeURIComponent(m[1]);
+    const t = (state.things||[]).find(x=>x.id===id);
+    if(t && t.kind==="fund") openFund(id, !isPurchased(t));
+    else if(t && t.kind==="experience") openExp(id, true);
+    else openDetail(id);
   }catch(e){}
 }
 

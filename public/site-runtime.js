@@ -7447,9 +7447,19 @@
     return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
   }
 
+  /* A cash fund, by the registry page's own rule: its type says Cash Fund, or
+     it has a goal and no price. Only the second half was checked here, so a
+     fund with no goal set (a charity donation, "any amount welcome") read as
+     a gift and its button said "Purchase This Item". */
+  var _REG_CASH_FUND_TYPE = '343960eb-ce49-45d6-89b5-0bbe43d877f6';
+  function _regIsFund(it) {
+    return !!it && (it.item_type_id === _REG_CASH_FUND_TYPE ||
+      (Number(it.price_cents) === 0 && Number(it.goal_amount_cents) > 0));
+  }
+
   function renderPreviewCard(card, it, registryUrl) {
     var img = card.querySelector('img');
-    var _isFundCard = Number(it.price_cents) === 0 && Number(it.goal_amount_cents) > 0;
+    var _isFundCard = _regIsFund(it);
     /* A product's own photo - never category art; funds keep theirs, as on the
        registry page. With none, the registry's "Photo coming soon" panel. */
     var _own = _isFundCard ? (it.image_url || '') : (it.image_url && !_regIsCategoryArt(it.image_url) ? it.image_url : '');
@@ -7510,7 +7520,7 @@
     }
 
     // Price, or the goal for a cash fund.
-    var isFund = Number(it.price_cents) === 0 && Number(it.goal_amount_cents) > 0;
+    var isFund = _regIsFund(it);
     var amount = isFund ? it.goal_amount_cents : it.price_cents;
     var priceEl = card.querySelector('.mp-reg-price');
     if (!priceEl && name) {
@@ -7518,9 +7528,15 @@
       priceEl.className = 'mp-reg-price';
       name.parentNode.insertBefore(priceEl, name.nextSibling);
     }
+    /* A fund's goal shows only when the couple chose "Show Goal to Guests",
+       and otherwise the card says "Any amount welcome": both as the registry
+       page has it, so a guest sees the same card in both places. */
+    if (isFund && !(it.show_goal && Number(amount) > 0)) amount = 0;
+    var _anyAmount = isFund && !amount && it.quantity_remaining !== 0;
     if (priceEl) {
-      priceEl.textContent = amount ? fmtMoney(amount) + (isFund ? ' goal' : '') : '';
-      priceEl.style.display = amount ? '' : 'none';
+      priceEl.textContent = amount ? fmtMoney(amount) + (isFund ? ' goal' : '')
+        : (_anyAmount ? 'Any amount welcome' : '');
+      priceEl.style.display = (amount || _anyAmount) ? '' : 'none';
     }
 
     // Group gift / remaining count, the way the registry page shows it.
