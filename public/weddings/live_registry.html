@@ -335,6 +335,10 @@
 .card.draggable{cursor:grab;position:relative;}
 .card.draggable:active{cursor:grabbing;}
 .card.draggable .card-click{cursor:grab;}
+/* MP-1076: the same feel as My Registry. The card being dragged fades and
+   shrinks smoothly, and the card it will land on wears the dashed gold
+   outline (the side bars below are no longer used). */
+.card.draggable{transition:opacity .15s,transform .15s;}
 .card.dragging{opacity:.45;transform:scale(.97);}
 .card.drop-target{outline:2px dashed #C9A36A;outline-offset:3px;}
 .card.drop-before::before,.card.drop-after::after{content:"";position:absolute;top:6px;bottom:6px;width:3px;background:#C9A36A;border-radius:2px;z-index:6;pointer-events:none;}
@@ -2079,9 +2083,13 @@ function dragOver(e){
   e.preventDefault();
   try { e.dataTransfer.dropEffect = "move"; } catch(_){}
   const card = e.currentTarget;
+  /* MP-1076: outline the card the dragged one will land on, as My Registry
+     does. Only touched when the target changes, so the page is not restyled
+     on every mouse move. */
+  if(card.classList.contains("drop-target")) return;
+  document.querySelectorAll(".drop-target").forEach(n=>n.classList.remove("drop-target"));
   if(card.getAttribute("data-id") === dragSrcId) return;
-  document.querySelectorAll(".drop-before,.drop-after").forEach(n=>n.classList.remove("drop-before","drop-after"));
-  card.classList.add(dropSide(e, card)==="after" ? "drop-after" : "drop-before");
+  card.classList.add("drop-target");
 }
 function dragEnd(e){
   e.currentTarget.classList.remove("dragging");
@@ -2090,11 +2098,26 @@ function dragEnd(e){
 function dragDrop(e){
   e.preventDefault();
   const target = e.currentTarget;
-  const side = dropSide(e, target);
   document.querySelectorAll(".drop-target,.drop-before,.drop-after").forEach(n=>n.classList.remove("drop-target","drop-before","drop-after"));
   const targetId = target.getAttribute("data-id");
   if(!dragSrcId || !targetId || dragSrcId===targetId) return;
-  reorder(dragSrcId, targetId, side);
+  /* MP-1076: the dragged card takes the outlined card's place, as on My
+     Registry: moving forward lands it after that card, moving back lands it
+     before. The old half-of-the-card rule went with the side bars. */
+  const shown = sortList(state.things.filter(passesFilters)).map(t=>t.id);
+  const fwd = shown.indexOf(dragSrcId) < shown.indexOf(targetId);
+  reorder(dragSrcId, targetId, fwd ? "after" : "before");
+}
+
+function moveCardsInPlace(list){
+  const grid = document.querySelector("#app .grid");
+  if(!grid) return false;
+  const byId = {};
+  grid.querySelectorAll(":scope > .card[data-id]").forEach(n=>{ byId[n.getAttribute("data-id")] = n; });
+  if(Object.keys(byId).length !== list.length || grid.children.length !== list.length) return false;
+  if(list.some(t=>!byId[t.id])) return false;
+  list.forEach(t=>grid.appendChild(byId[t.id]));   // appendChild moves; images stay loaded
+  return true;
 }
 
 function reorder(srcId, targetId, side){
@@ -2122,7 +2145,11 @@ function reorder(srcId, targetId, side){
   // A manual order only makes sense under "custom" sort — switch to it so the
   // new order is what's actually displayed.
   state.filters.sort = "custom";
-  render();
+  /* MP-1076: move the cards that are already on the page instead of
+     rebuilding it. render() redrew the whole page, cover photo and every card
+     image included, so each drop blinked; My Registry only moves its cards.
+     Falls back to a full render if the grid does not hold exactly these cards. */
+  if(!moveCardsInPlace(list)) render();
 
   // Persist per table: gifts + cash funds are registry items (one endpoint);
   // experiences live in their own table (their own endpoint). Each keeps its
