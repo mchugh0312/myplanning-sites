@@ -6976,7 +6976,7 @@
            design's row ends. The section's own button is the way through to the
            full registry. */
         var REG_PREVIEW_MAX = 4;
-        var all = reg.items || [];
+        var all = _regPreviewList(reg);
         /* No gifts: take the sample cards down and let the section be a heading,
            the couple's words and the link.
 
@@ -6997,13 +6997,11 @@
           grid0.parentNode.appendChild(clone);
         }
         cards = grid.querySelectorAll('.registry-card');
-        /* MP-1000. Gifts still to give first - the couple's own order kept
-           within each group - so a registry whose first few are already bought
-           does not open on a row of "Fully gifted". Any left to fill a row come
-           after, faded (renderPreviewCard), as Modern Minimal already showed them. */
-        var _done = function (it) { return it && it.quantity_remaining === 0; };
-        var items = all.filter(function (it) { return !_done(it); })
-          .concat(all.filter(_done)).slice(0, want);
+        /* MP-1117. The first four, exactly as the registry page lists them.
+           MP-1000 moved bought gifts and closed funds to the end, which made the
+           preview disagree with the page it links to. They now keep their place,
+           faded and marked (renderPreviewCard), as on the registry page. */
+        var items = all.slice(0, want);
 
         var registryUrl = '/' + encodeURIComponent(slug) + '/registry';
         injectPreviewStyles();
@@ -7453,8 +7451,43 @@
      a gift and its button said "Purchase This Item". */
   var _REG_CASH_FUND_TYPE = '343960eb-ce49-45d6-89b5-0bbe43d877f6';
   function _regIsFund(it) {
-    return !!it && (it.item_type_id === _REG_CASH_FUND_TYPE ||
+    return !!it && !it._mpExp && (it.item_type_id === _REG_CASH_FUND_TYPE ||
       (Number(it.price_cents) === 0 && Number(it.goal_amount_cents) > 0));
+  }
+  /* MP-1117. Done, by the registry page's rule (isPurchased / expIsFunded): a
+     gift with none left, a fund the couple has closed, an experience that is
+     funded or completed. Only the first was checked, so a closed fund still
+     read as open here and kept its Contribute button. */
+  function _regIsDone(it) {
+    if (!it) return false;
+    if (it._mpExp) return /^(funded|completed)$/i.test(String(it.status || ''));
+    if (_regIsFund(it)) return !!it.fund_closed;
+    return it.quantity_remaining === 0;
+  }
+  /* The registry page lists gifts, funds and experiences as ONE list in the
+     couple's order; the preview read gifts and funds only, so an experience
+     the couple had placed near the top was missing here and the first four
+     differed. Experiences join the list in the registry's shape: the cost as
+     the price, Contribute as the button, the registry's own default photo.
+     Same sort, same tie order (gifts before experiences on a shared number),
+     and nothing marked hidden from guests. */
+  var _REG_EXPERIENCE_BG = 'https://assets.softr-files.com/applications/98da9671-14f5-418f-b98a-6f8fb833401f/assets/5ee71dce-62f8-44be-9d0a-0ffa49a7e8c2.webp';
+  function _regPreviewList(reg) {
+    var list = [];
+    (reg.items || []).forEach(function (it) { if (it && !it.hidden_from_guests) list.push(it); });
+    (reg.experiences || []).forEach(function (e) {
+      if (!e || e.hidden_from_guests) return;
+      list.push({
+        _mpExp: true, id: e.id, title: e.title, status: e.status,
+        image_url: e.image_url || _REG_EXPERIENCE_BG,
+        price_cents: Number(e.cost_cents) || 0,
+        is_most_wanted: !!e.is_most_wanted, sort_order: e.sort_order
+      });
+    });
+    var key = function (x) { return x.sort_order == null ? 9999 : Number(x.sort_order); };
+    return list.map(function (x, i) { return [x, i]; })
+      .sort(function (a, b) { return (key(a[0]) - key(b[0])) || (a[1] - b[1]); })
+      .map(function (p) { return p[0]; });
   }
 
   function renderPreviewCard(card, it, registryUrl) {
@@ -7462,7 +7495,7 @@
     var _isFundCard = _regIsFund(it);
     /* A product's own photo - never category art; funds keep theirs, as on the
        registry page. With none, the registry's "Photo coming soon" panel. */
-    var _own = _isFundCard ? (it.image_url || '') : (it.image_url && !_regIsCategoryArt(it.image_url) ? it.image_url : '');
+    var _own = (_isFundCard || it._mpExp) ? (it.image_url || '') : (it.image_url && !_regIsCategoryArt(it.image_url) ? it.image_url : '');
     var _shown = _own || (!_isFundCard ? _regPanelSrc(it.category) : '');
     /* The nine designs without their own registry markup get a grid this code
        builds, and its placeholder card carries a .mp-reg-thumb DIV rather than
@@ -7532,7 +7565,8 @@
        and otherwise the card says "Any amount welcome": both as the registry
        page has it, so a guest sees the same card in both places. */
     if (isFund && !(it.show_goal && Number(amount) > 0)) amount = 0;
-    var _anyAmount = isFund && !amount && it.quantity_remaining !== 0;
+    if (isFund && _regIsDone(it)) amount = 0;      // a closed fund shows no amount
+    var _anyAmount = isFund && !amount && !_regIsDone(it);
     if (priceEl) {
       priceEl.textContent = amount ? fmtMoney(amount) + (isFund ? ' goal' : '')
         : (_anyAmount ? 'Any amount welcome' : '');
@@ -7574,12 +7608,14 @@
         it.id ? registryUrl + '#gift-' + encodeURIComponent(it.id) : registryUrl);
       btn.setAttribute('target', '_blank');
       btn.setAttribute('rel', 'noopener');
-      var soldOut = it.quantity_remaining === 0;
+      var soldOut = _regIsDone(it);
       setTimeout(function () { try { _applyButtonColour(card); } catch (e) {} }, 0);   // Button Background on gift buttons
       /* MP-1000: a fully gifted item is faded, on every design. */
       card.style.opacity = soldOut ? '0.55' : '';
       if (soldOut) card.setAttribute('data-mp-gifted', '1'); else card.removeAttribute('data-mp-gifted');
-      btn.textContent = soldOut ? 'Fully gifted' : (isFund ? 'Contribute' : 'Purchase This Item');
+      var _money = isFund || it._mpExp;
+      btn.textContent = soldOut ? (_money ? 'Fully funded' : 'Fully gifted')
+        : (_money ? 'Contribute' : 'Purchase This Item');
       /* MP-963. The price and "2 of 3 left" go to the bottom WITH the button, so
          they sit on one line across the row whatever the length of the gift's
          name above them. Only the button was pushed down, and the lines above
