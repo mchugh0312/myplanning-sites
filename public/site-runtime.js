@@ -5794,6 +5794,304 @@
     } catch (e) {}
   }
 
+
+  /* ==========================================================================
+     HERO PHOTO POSITION
+     ==========================================================================
+     A wide screen crops a tall photo hard, and the crop was always centred, so
+     on a computer the couple's heads were the first thing to go ("PC version
+     cuts the top off"). Each top photo can now carry the point the couple wants
+     kept in view, saved at the end of its address in the photo list:
+
+         https://.../photo.jpg#mp-pos=52,16      (percent across, percent down)
+
+     The editor sets it from the faces it finds when the photo is uploaded, and
+     the couple can drag the photo in the Live Preview to move it. The server
+     passes the address through untouched and a browser ignores everything
+     after the #, so nothing else has to know.
+
+     It is a POINT in the photo, not a crop, so one value serves every screen:
+     each frame works out its own crop that keeps the point as near its centre
+     as the photo allows. A photo of the couple's with no point saved crops a
+     quarter of the way down instead of from the middle, which keeps heads in
+     most portrait photos. The template's own sample pictures are left alone.
+
+     The top photos only: the same picture used further down the page (Hotels,
+     Flights) keeps its own centred crop. */
+  var _HERO_POS_RE = /#mp-pos=(-?[\d.]+),(-?[\d.]+)\s*$/;
+  var _HERO_DEFAULT = '50% 25%';
+  var _heroPos = {};     // address without the position -> { x, y } in percent
+  var _heroOwn = {};     // the couple's own top photos, by address
+  var _heroDims = {};    // natural size of background photos, by address
+  var _heroEdit = false; // drag on: only in the editor's Live Preview
+
+  function _heroKey(u) {
+    u = String(u || '').replace(_HERO_POS_RE, '').trim();
+    try { return new URL(u, location.href).href.replace(/#.*$/, ''); } catch (e) { return u; }
+  }
+  /* Reads the positions out of the payload and hands every template plain
+     addresses, so no template, the share preview included, ever sees one. */
+  function _heroTakePositions(d) {
+    _heroPos = {}; _heroOwn = {};
+    var take = function (u) {
+      if (typeof u !== 'string') return u;
+      var m = _HERO_POS_RE.exec(u), clean = u.replace(_HERO_POS_RE, '');
+      var k = _heroKey(clean);
+      _heroOwn[k] = true;
+      if (m) _heroPos[k] = { x: Math.max(0, Math.min(100, +m[1])), y: Math.max(0, Math.min(100, +m[2])) };
+      return clean;
+    };
+    if (Array.isArray(d.hero_images)) d.hero_images = d.hero_images.map(take);
+    if (typeof d.hero_image === 'string' && d.hero_image) d.hero_image = take(d.hero_image);
+  }
+
+  /* The top section that holds the photos. Modern Minimal's #hero is only its
+     header bar, with the photos in the section.hero below it, so the first
+     candidate that actually contains a photo wins. */
+  function _heroRegion() {
+    var c = [document.getElementById('hero'), document.querySelector('.hero-section'),
+             document.querySelector('section.hero')];
+    for (var i = 0; i < c.length; i++) {
+      if (c[i] && c[i].querySelector('img,[style*="background-image"]')) return c[i];
+    }
+    return null;
+  }
+  function _heroBgUrl(el) {
+    var m = /url\(\s*["']?([^"')]+)["']?\s*\)/.exec(el.style.backgroundImage || '');
+    return m ? m[1] : '';
+  }
+  /* The couple's photos in the top section: images, and the frames Golden Hour
+     paints as backgrounds. Each comes with its address and whether it is an
+     image or a background. */
+  function _heroPhotos() {
+    var r = _heroRegion(), out = [];
+    if (!r) return out;
+    r.querySelectorAll('img').forEach(function (im) {
+      var k = _heroKey(im.getAttribute('src'));
+      if (_heroOwn[k]) out.push({ el: im, key: k, bg: false });
+    });
+    r.querySelectorAll('[style*="background-image"]').forEach(function (el) {
+      var u = _heroBgUrl(el); if (!u) return;
+      var k = _heroKey(u);
+      if (_heroOwn[k]) out.push({ el: el, key: k, bg: true });
+    });
+    return out;
+  }
+  /* The photo's drawn size in its frame, and how far it overflows: nothing to
+     move along an axis that does not overflow. Null until its size is known,
+     or when the frame does not crop (object-fit other than cover). */
+  function _heroGeom(p) {
+    var el = p.el, bw = el.clientWidth, bh = el.clientHeight, nw, nh;
+    if (!bw || !bh) return null;
+    if (p.bg) {
+      var cs = getComputedStyle(el);
+      if (cs.backgroundSize !== 'cover') return null;
+      var dm = _heroDims[p.key];
+      if (!dm) {
+        _heroDims[p.key] = 'loading';
+        var probe = new Image();
+        probe.onload = function () { _heroDims[p.key] = { w: probe.naturalWidth, h: probe.naturalHeight }; _heroApplyPositions(); };
+        probe.src = p.key;
+        return null;
+      }
+      if (dm === 'loading') return null;
+      nw = dm.w; nh = dm.h;
+    } else {
+      if (getComputedStyle(el).objectFit !== 'cover') return null;
+      nw = el.naturalWidth; nh = el.naturalHeight;
+      if (!nw || !nh) {
+        if (!el._mpHeroWait) {
+          el._mpHeroWait = true;
+          el.addEventListener('load', function () { el._mpHeroWait = false; _heroApplyPositions(); }, { once: true });
+        }
+        return null;
+      }
+    }
+    var sc = Math.max(bw / nw, bh / nh), rw = nw * sc, rh = nh * sc;
+    return { bw: bw, bh: bh, rw: rw, rh: rh, ox: rw - bw, oy: rh - bh };
+  }
+  /* Point -> the percentage CSS wants: the crop that centres the point, held
+     inside the photo. */
+  function _heroPct(f, size, box, over) {
+    if (over <= 0.5) return 50;
+    var off = Math.max(0, Math.min(over, f / 100 * size - box / 2));
+    return Math.round(off / over * 1000) / 10;
+  }
+  function _heroSet(p, val) {
+    if (p.bg) p.el.style.backgroundPosition = val; else p.el.style.objectPosition = val;
+  }
+  function _heroApplyPositions() {
+    /* Recrop when the window changes shape: the crop that centres the point
+       depends on the frame's proportions. */
+    if (!_heroResizeOn) {
+      _heroResizeOn = true;
+      window.addEventListener('resize', function () {
+        clearTimeout(_heroResizeT);
+        _heroResizeT = setTimeout(function () { try { _heroApplyPositions(); } catch (e) {} }, 80);
+      });
+    }
+    _heroPhotos().forEach(function (p) {
+      var f = _heroPos[p.key];
+      if (!f) { _heroSet(p, _HERO_DEFAULT); return; }
+      var g = _heroGeom(p);
+      if (!g) return;
+      _heroSet(p, _heroPct(f.x, g.rw, g.bw, g.ox) + '% ' + _heroPct(f.y, g.rh, g.bh, g.oy) + '%');
+    });
+    if (_heroEdit) _heroMarkEditable();
+  }
+  var _heroResizeT = null, _heroResizeOn = false;
+
+  /* ── Drag to reposition, in the editor's Live Preview only ───────────────
+     The editor turns this on for its Live Preview frame and no other (not the
+     template cards, not the full-site preview, never the live site). The photo
+     follows the pointer; on release the new point goes back to the editor,
+     which saves it with the photo. A press that does not move stays a click,
+     so the carousel's arrows and dots and the menu work as before. */
+  function _heroVisible(el, stop) {
+    for (var n = el; n && n !== stop.parentNode; n = n.parentElement) {
+      var cs = getComputedStyle(n);
+      if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) < 0.05) return false;
+    }
+    return true;
+  }
+  function _heroMarkEditable() {
+    var r = _heroRegion(); if (!r) return;
+    var any = false;
+    _heroPhotos().forEach(function (p) {
+      var g = _heroGeom(p);
+      var can = !!(g && (g.ox > 1 || g.oy > 1));
+      p.el.classList.toggle('mp-hero-movable', can);
+      if (can) any = true;
+    });
+    var chip = r.querySelector('.mp-hero-chip');
+    if (any && !chip) {
+      if (getComputedStyle(r).position === 'static') r.style.position = 'relative';
+      chip = document.createElement('div');
+      chip.className = 'mp-hero-chip';
+      chip.innerHTML = '<span>Drag the photo to choose what shows</span>' +
+        '<button type="button" class="mp-hero-reset">Reset</button>';
+      r.appendChild(chip);
+      chip.querySelector('.mp-hero-reset').addEventListener('click', function (e) {
+        e.preventDefault(); e.stopPropagation();
+        var p = _heroUnder(r.getBoundingClientRect().left + r.clientWidth / 2,
+                           r.getBoundingClientRect().top + r.clientHeight / 2, true);
+        if (!p) return;
+        try { window.parent.postMessage({ type: 'MP_HERO_RESET', url: p.key }, '*'); } catch (err) {}
+      });
+    }
+    if (chip) chip.style.display = any ? '' : 'none';
+  }
+  /* The couple's photo under the pointer: the visible one, so a carousel's
+     hidden slides stacked beneath it are passed over. */
+  function _heroUnder(x, y, anyVisible) {
+    /* By position, not by what the pointer touches: several designs lay their
+       names, gradients or flowers over the photo, or set the photo itself to
+       ignore the pointer, so the press never lands on it. Hidden carousel slides
+       share the same box and are passed over as not visible. */
+    var r = _heroRegion(); if (!r) return null;
+    var ps = _heroPhotos().filter(function (p) {
+      return p.el.classList.contains('mp-hero-movable') && _heroVisible(p.el, r);
+    });
+    for (var j = ps.length - 1; j >= 0; j--) {
+      var bb = ps[j].el.getBoundingClientRect();
+      if (x >= bb.left && x <= bb.right && y >= bb.top && y <= bb.bottom) return ps[j];
+    }
+    return anyVisible ? (ps[0] || null) : null;
+  }
+  function _heroEditCss() {
+    if (document.getElementById('mp-hero-edit-css')) return;
+    var st = document.createElement('style');
+    st.id = 'mp-hero-edit-css';
+    st.textContent =
+      'html.mp-hero-edit .mp-hero-movable{cursor:grab;touch-action:none;}' +
+      'html.mp-hero-dragging, html.mp-hero-dragging *{cursor:grabbing!important;user-select:none!important;}' +
+      '.mp-hero-chip{position:absolute;left:50%;bottom:44px;transform:translateX(-50%);z-index:60;' +
+        'display:flex;align-items:center;gap:10px;padding:7px 8px 7px 14px;border-radius:999px;' +
+        'background:rgba(20,20,20,.62);color:#fff;font:500 12px/1.2 "Open Sans",system-ui,sans-serif;' +
+        'letter-spacing:0;text-transform:none;white-space:nowrap;opacity:0;transition:opacity .2s;pointer-events:none;}' +
+      'html.mp-hero-edit .mp-hero-hover .mp-hero-chip,html.mp-hero-dragging .mp-hero-chip{opacity:1;pointer-events:auto;}' +
+      '.mp-hero-chip .mp-hero-reset{all:unset;cursor:pointer;padding:3px 10px;border-radius:999px;' +
+        'background:rgba(255,255,255,.2);color:#fff;font:600 11px/1.2 "Open Sans",system-ui,sans-serif;}' +
+      '.mp-hero-chip .mp-hero-reset:hover{background:rgba(255,255,255,.34);}';
+    document.head.appendChild(st);
+  }
+  function _heroStartEdit() {
+    if (_heroEdit) { _heroApplyPositions(); return; }
+    _heroEdit = true;
+    _heroEditCss();
+    document.documentElement.classList.add('mp-hero-edit');
+    /* Listened for on the whole page, not the section: a design's header or
+       names can sit over the photo from outside the section, and the press
+       has to count wherever it lands inside the section's box. */
+    var _drag = null, _swallow = false, _over = false;
+    var inRegion = function (e) {
+      var rr = _heroRegion(); if (!rr) return null;
+      var bb = rr.getBoundingClientRect();
+      return (e.clientX >= bb.left && e.clientX <= bb.right && e.clientY >= bb.top && e.clientY <= bb.bottom) ? rr : null;
+    };
+    /* Heirloom Bloom's slideshow moves on every 3 seconds: held still while the
+       pointer is over the photos, so the one being positioned stays put; the
+       arrows still step through to the others. */
+    var setOver = function (on) {
+      if (on === _over) return;
+      _over = on;
+      var rr = _heroRegion(); if (rr) rr.classList.toggle('mp-hero-hover', on);
+      try {
+        if (on && window._carouselTimer) { clearInterval(window._carouselTimer); window._carouselTimer = null; }
+        if (!on && !_drag && typeof window.startCarouselAuto === 'function') window.startCarouselAuto();
+      } catch (e) {}
+    };
+    document.addEventListener('pointerleave', function () { setOver(false); });
+    document.addEventListener('pointerdown', function (e) {
+      if (e.button !== 0) return;
+      var rr = inRegion(e); if (!rr) return;
+      if (e.target.closest && e.target.closest('a,button,input,select,textarea,label,[contenteditable="true"],.carousel-arrow,.carousel-dot,.mp-hero-chip,nav')) return;
+      var p = _heroUnder(e.clientX, e.clientY);
+      if (!p) return;
+      var g = _heroGeom(p); if (!g) return;
+      var f = _heroPos[p.key] || null;
+      /* Where the crop is now, in pixels of overflow. */
+      var cur = (p.bg ? getComputedStyle(p.el).backgroundPosition : getComputedStyle(p.el).objectPosition).split(/\s+/);
+      var px = parseFloat(cur[0]); if (isNaN(px)) px = 50;
+      var py = parseFloat(cur[1]); if (isNaN(py)) py = 50;
+      _drag = { p: p, g: g, x0: e.clientX, y0: e.clientY, offx: px / 100 * g.ox, offy: py / 100 * g.oy, moved: false, f: f };
+      e.preventDefault();   // no text selection or image ghost-drag
+      try { document.documentElement.setPointerCapture(e.pointerId); } catch (err) {}
+    }, true);
+    document.addEventListener('pointermove', function (e) {
+      if (!_drag) { setOver(!!inRegion(e)); return; }
+      var dx = e.clientX - _drag.x0, dy = e.clientY - _drag.y0;
+      if (!_drag.moved && Math.abs(dx) + Math.abs(dy) < 4) return;
+      if (!_drag.moved) { _drag.moved = true; document.documentElement.classList.add('mp-hero-dragging'); }
+      e.preventDefault();
+      var g = _drag.g;
+      var ox = Math.max(0, Math.min(g.ox, _drag.offx - dx));
+      var oy = Math.max(0, Math.min(g.oy, _drag.offy - dy));
+      /* The point is the middle of what now shows. */
+      var fx = g.ox > 1 ? (ox + g.bw / 2) / g.rw * 100 : (_drag.f ? _drag.f.x : 50);
+      var fy = g.oy > 1 ? (oy + g.bh / 2) / g.rh * 100 : (_drag.f ? _drag.f.y : 50);
+      _heroPos[_drag.p.key] = { x: Math.round(fx * 10) / 10, y: Math.round(fy * 10) / 10 };
+      _heroApplyPositions();   // every frame showing this photo follows
+    }, true);
+    var end = function (e) {
+      if (!_drag) return;
+      var d0 = _drag; _drag = null;
+      document.documentElement.classList.remove('mp-hero-dragging');
+      try { document.documentElement.releasePointerCapture(e.pointerId); } catch (err) {}
+      if (!inRegion(e)) setOver(false);
+      if (!d0.moved) return;
+      _swallow = true; setTimeout(function () { _swallow = false; }, 0);
+      var f = _heroPos[d0.p.key];
+      try { window.parent.postMessage({ type: 'MP_HERO_POS', url: d0.p.key, x: f.x, y: f.y }, '*'); } catch (err) {}
+    };
+    document.addEventListener('pointerup', end, true);
+    document.addEventListener('pointercancel', end, true);
+    document.addEventListener('dragstart', function (e) { if (_over) e.preventDefault(); }, true);
+    /* The click that ends a drag is not a click on whatever is underneath. */
+    document.addEventListener('click', function (e) { if (_swallow) { e.preventDefault(); e.stopPropagation(); } }, true);
+    _heroApplyPositions();
+  }
+
   function purgeSampleImages(d) {
     try {
       var own = (d && Array.isArray(d.hero_images)) ? d.hero_images.filter(Boolean) : [];
@@ -8472,7 +8770,7 @@
 
      Logged unconditionally, not only in preview: the live site is where a
      stale deploy is hardest to spot. */
-  var MP_RUNTIME_BUILD = '2026-11-03-plain-starter';
+  var MP_RUNTIME_BUILD = '2026-11-21-hero-position';
 
   /* WHICH TEMPLATE FILE IS ACTUALLY DEPLOYED.
 
@@ -8586,6 +8884,7 @@
           .map(function (u) { return typeof u === 'string' ? u : u.url; });
       }
     } catch (e) {}
+    try { _heroTakePositions(d); } catch (e) {}
   }
 
   /* SECTION SWITCHES, the same on every design (checked on all ten: each switch
@@ -9236,6 +9535,7 @@
     // Renames run before the mobile nav is built, so the drawer copies the new
     // labels rather than the template's originals.
     purgeSampleImages(d);
+    try { _heroApplyPositions(); setTimeout(function () { try { _heroApplyPositions(); } catch (e) {} }, 60); } catch (e) {}
 
     applySectionHeadings(d);
 
@@ -9614,6 +9914,10 @@
                payload to land before marking. */
             setTimeout(function () { try { markSection(sk, sl, true); } catch (err) {} }, 260);
           }
+          return;
+        }
+        if (e.data.type === 'MP_HERO_EDIT') {
+          try { if (e.data.on) _heroStartEdit(); } catch (err) {}
           return;
         }
         if (e.data.type === 'MP_SCROLL_TO') {
