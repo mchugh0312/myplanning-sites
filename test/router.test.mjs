@@ -297,3 +297,13 @@ test("experience with no vendor link goes to the fallback, not an error", async 
   assert.equal(res.status, 302);
   assert.equal(res.headers.get("location"), "/");
 });
+
+test("amazon: a Creators API link keeps all its parameters; a foreign tag is replaced with ours", async () => {
+  const api = "https://www.amazon.com/dp/B0ABCDEF12?tag=myplanning-20&linkCode=ogi&th=1&psc=1";
+  let h = harness({ urls: { [`${CAT}:recA`]: api } });
+  let res = await h.run("catalog_product_id=recA&placement=shop&registry_id=reg9");
+  assert.equal(res.headers.get("location"), api + "&ascsubtag=shop");
+  h = harness({ urls: { [`${CAT}:recA`]: "https://www.amazon.com/dp/B0ABCDEF12?tag=someoneelse-20&linkCode=ogi" } });
+  res = await h.run("catalog_product_id=recA&placement=shop&registry_id=reg9");
+  assert.equal(res.headers.get("location"), "https://www.amazon.com/dp/B0ABCDEF12?tag=myplanning-20&ascsubtag=shop");
+});
