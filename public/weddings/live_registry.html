@@ -2914,19 +2914,22 @@ function grossUp(giftCents, rail){
   return { gift:g, fee: total - g, total:total };
 }
 
-function selectedRail(){
-  const r = document.querySelector('input[name="g-rail"]:checked');
+/* MP-1200: kind "exp" reads the experience form, anything else the fund's. */
+function selectedRail(kind){
+  const r = document.querySelector('input[name="'+(kind==="exp"?"e":"g")+'-rail"]:checked');
   return r ? r.value : "card";
 }
 
-function updateFeeLine(){
-  const line = el("g-fee-line"); if(!line) return;
-  const it = state.activeItem || {};
-  const min = it.min_contribution_cents || 2500;
-  const dollars = parseFloat(el("g-amt") ? el("g-amt").value : "0") || 0;
-  const cents = Math.round(dollars*100);
+function updateFeeLine(kind){
+  const exp = kind === "exp";
+  const line = el(exp ? "e-fee-line" : "g-fee-line"); if(!line) return;
+  /* An experience gifted in full has no amount box: the fee is on its cost. */
+  const e = state.activeExp || {};
+  const cents = (exp && !e.allow_partial)
+    ? Math.round(Number(e.cost_cents) || 0)
+    : Math.round((parseFloat(el(exp ? "e-amt" : "g-amt") ? el(exp ? "e-amt" : "g-amt").value : "0") || 0) * 100);
   if(cents < 1){ line.textContent = ""; return; }
-  const rail = selectedRail();
+  const rail = selectedRail(kind);
   const f = grossUp(cents, rail);
   /* MP-367. The label already said "card" or "bank transfer" rather than
      "Stripe", and the figures were already right. The couple is named so it is
@@ -2985,13 +2988,24 @@ function openExp(id, direct){
     ? '<div class="hint" style="margin:10px 0 0;font-size:13px">Fully funded, thank you! '+esc(coupleLabel())+' have this one covered.</div>'
     : stripeOk ?
       ((exp.allow_partial
-        ? '<div class="field"><label>Your contribution ($)</label><input type="number" id="e-amt" min="'+(min/100)+'" step="1" value="'+Math.max(25,Math.round(min/100))+'"></div>'
+        ? '<div class="field"><label>Your contribution ($)</label><input type="number" id="e-amt" min="'+(min/100)+'" step="1" oninput="updateFeeLine(\'exp\')" value="'+Math.max(25,Math.round(min/100))+'"></div>'
         : '<div class="hint" style="text-align:left;margin:8px 0 0">This experience is gifted in full: <strong>'+fmt(cost)+'</strong>.</div>')
       + '<div class="row2"><div class="field"><label>Your name</label><input type="text" id="e-name"></div><div class="field"><label>Email</label><input type="email" id="e-email"></div></div>'
       + '<div class="field"><label>A note for the couple <span style="color:var(--muted);font-style:normal">(optional)</span></label><textarea id="e-note" placeholder="Enjoy every moment…"></textarea></div>'
       + '<div class="field"><label>Display name on their memory wall <span style="color:var(--muted);font-style:normal">(optional)</span></label><input type="text" id="e-display" placeholder="e.g. Aunt Mei & Family"></div>'
       + '<label class="check"><input type="checkbox" id="e-journal" checked> Add my note to the couple\'s travel journal</label>'
       + '<label class="check"><input type="checkbox" id="e-anon"> Keep my gift anonymous</label>'
+      /* MP-1200. The same payment choice and fee line as a cash fund, so a
+         guest sees the fee here rather than first on Stripe's page. Its own
+         names (e-rail, e-fee-line), so it can never read the fund form's. */
+      + '<div class="field"><label>How would you like to pay?</label>'
+      +   '<div class="rail-row">'
+      +     '<label class="rail-opt"><input type="radio" name="e-rail" value="card" checked onchange="updateFeeLine(\'exp\')"> '
+      +       '<span><strong>Card</strong><span class="rail-sub">Instant</span></span></label>'
+      +     '<label class="rail-opt"><input type="radio" name="e-rail" value="ach" onchange="updateFeeLine(\'exp\')"> '
+      +       '<span><strong>Bank transfer</strong><span class="rail-sub">Lower fee, takes a few days</span></span></label>'
+      +   '</div></div>'
+      + '<div class="hint" id="e-fee-line"></div>'
       + '<div class="m-actions"><button class="cta solid" id="e-submit" onclick="submitExp()">Contribute via Stripe →</button></div>'
       + '<div class="hint">Secure checkout via Stripe. Your gift funds a real moment on their trip.</div>')
     : '<div class="hint">The couple hasn\'t finished setting up experience gifting yet. Please check back soon.</div>';
@@ -3013,6 +3027,7 @@ function openExp(id, direct){
     +   (exp.booking_partner==="Viator"?VIATOR_DISCLOSURE_HTML:"")
     + '</div>';
   openModal("exp");
+  updateFeeLine("exp");   // MP-1200: the fee for the starting amount, before any typing
 }
 async function submitExp(){
   const exp=state.activeExp; if(!exp) return;
@@ -3037,6 +3052,7 @@ async function submitExp(){
     const res=await fetch(RENDER_API+"/public/registry/"+state.registryId+"/checkout",{
       method:"POST", headers:{"Content-Type":"application/json"},
       body:JSON.stringify({ experience_id:exp.id, guest_name:name, guest_email:email, amount_cents,
+        payment_rail:selectedRail("exp"),   // MP-1200
         gift_note:note||null, display_name:anon?null:(display||null), show_in_journal:journal, is_anonymous:anon,
         success_url:ret+sep+"contribution=success", cancel_url:ret+sep+"contribution=cancel" }),
     });
