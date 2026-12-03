@@ -128,6 +128,10 @@
   .card-click{cursor:pointer;display:flex;flex-direction:column;flex:1 1 auto}
   .imgwrap{position:relative;height:230px;background:var(--white);border:none;overflow:hidden;display:flex;align-items:center;justify-content:center}
   .imgwrap img{width:100%;height:100%;object-fit:cover}
+  /* MP-1203. A gift is shown whole, centred with a little white around it, as
+     on the Add Gifts tiles; cover cut the tops off tall products. Cash funds
+     and experiences keep cover: their photos are scenes, meant to fill. */
+  .imgwrap img.gift-img{object-fit:contain;padding:10px;box-sizing:border-box}
   .ph{color:var(--border)}
   /* A product with no photo of its own: a flat category panel, see
      photoPanelHtml. Fixed colours, not the page's ink: the panel is its own
@@ -1879,7 +1883,7 @@ function hidesAmount(t){
 function renderCard(t){
   // No photo of its own, or one that fails to load: the category panel.
   const img = t.image
-    ? '<img src="'+esc(t.image)+'" alt="'+esc(t.title)+'" onerror="this.style.display=\'none\';this.nextElementSibling.style.display=\'flex\'">'+photoPanelHtml(t.fcat, true)
+    ? '<img'+(t.kind==="gift"?' class="gift-img"':'')+' src="'+esc(t.image)+'" alt="'+esc(t.title)+'" onerror="this.style.display=\'none\';this.nextElementSibling.style.display=\'flex\'">'+photoPanelHtml(t.fcat, true)
     : photoPanelHtml(t.fcat);
 
   // Top label, exactly as the design reads it.
