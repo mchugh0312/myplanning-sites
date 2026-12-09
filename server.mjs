@@ -27,13 +27,13 @@ import siteHandler from "./api/site.js";
 import ogHandler from "./api/og.js";
 import { handleGo } from "./lib/registry/handler.mjs";
 import { createSoftr } from "./lib/registry/softr.mjs";
+import { handleVendors, flushCounts } from "./lib/vendors/routes.mjs";
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC = path.join(ROOT, "public");
 const PORT = Number(process.env.PORT) || 3000;
-// The vendor pages will be served from this address by this same service.
-// Until they are built it answers with a holding line, so it never shows the
-// wedding sites under the wrong name or gets them indexed there.
+// The vendor profiles, the venues widget and the Plan Here links live at this
+// address, served by this same service (lib/vendors).
 const VENDORS_HOST = (process.env.VENDORS_HOST || "vendors.myplanning.ai").toLowerCase();
 
 // Same list as the first rewrite in vercel.json.
@@ -209,8 +209,11 @@ async function route(req, res) {
 
   const host = String(req.headers["x-forwarded-host"] || req.headers.host || "").toLowerCase().split(":")[0];
   if (host === VENDORS_HOST) {
-    return plain(res, 503, "MyPlanning.ai vendor pages are coming soon.",
-                 { "Retry-After": "86400", "X-Robots-Tag": "noindex, nofollow" });
+    const handled = await handleVendors(req, res, url, pathname,
+      { softr: process.env.SOFTR_DATABASE_ID && process.env.SOFTR_API_KEY ? softr : null });
+    if (handled) return;
+    if (serveFile(req, res, pathname.slice(1), pathname)) return;
+    return plain(res, 404, "Not found");
   }
 
   // Functions, at the addresses they had on Vercel.
@@ -259,4 +262,4 @@ server.listen(PORT, "0.0.0.0", () => {
 });
 
 // A deploy sends SIGTERM: stop taking new requests, let the open ones finish.
-process.on("SIGTERM", () => { server.close(() => process.exit(0)); setTimeout(() => process.exit(0), 10000).unref(); });
+process.on("SIGTERM", () => { flushCounts(); server.close(() => process.exit(0)); setTimeout(() => process.exit(0), 10000).unref(); });
