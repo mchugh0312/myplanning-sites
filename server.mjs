@@ -31,6 +31,10 @@ import { createSoftr } from "./lib/registry/softr.mjs";
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC = path.join(ROOT, "public");
 const PORT = Number(process.env.PORT) || 3000;
+// The vendor pages will be served from this address by this same service.
+// Until they are built it answers with a holding line, so it never shows the
+// wedding sites under the wrong name or gets them indexed there.
+const VENDORS_HOST = (process.env.VENDORS_HOST || "vendors.myplanning.ai").toLowerCase();
 
 // Same list as the first rewrite in vercel.json.
 const PREVIEW_BOT_RE = /facebookexternalhit|WhatsApp|Twitterbot|LinkedInBot|Slackbot|Discordbot|TelegramBot|Pinterest|SkypeUriPreview|Applebot|redditbot|vkShare|W3C_Validator|Google-InspectionTool|bingbot|Googlebot-Image|googleweblight|GoogleOther/i;
@@ -202,6 +206,12 @@ async function route(req, res) {
 
   // Render's health check.
   if (pathname === "/healthz") return plain(res, 200, "ok");
+
+  const host = String(req.headers["x-forwarded-host"] || req.headers.host || "").toLowerCase().split(":")[0];
+  if (host === VENDORS_HOST) {
+    return plain(res, 503, "MyPlanning.ai vendor pages are coming soon.",
+                 { "Retry-After": "86400", "X-Robots-Tag": "noindex, nofollow" });
+  }
 
   // Functions, at the addresses they had on Vercel.
   if (pathname === "/api/registry/go") return runGo(req, res);
