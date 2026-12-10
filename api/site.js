@@ -48,7 +48,30 @@ import fs from "fs";
 import path from "path";
 
 const API_BASE         = "https://wedding-recommender.onrender.com";
-const FETCH_TIMEOUT_MS = 4000;
+/* How long to wait for the backend before giving up.
+
+   Was 4s. Giving up does not make the page faster: the shell it falls back to
+   asks the same backend the same question from the browser, and meanwhile the
+   guest has been shown the template's own name and sample photographs. Waiting
+   is the better trade, so wait longer - and see LAST_GOOD below for what
+   happens when even that is not enough. */
+const FETCH_TIMEOUT_MS = 9000;
+
+/* THE LAST ANSWER THAT WORKED, per couple, kept in memory.
+
+   Used ONLY when the backend fails or times out - never in place of a live
+   answer - so a couple who has just saved still sees their change on the next
+   visit. When the backend is slow or briefly down, a guest gets the couple's
+   site as it last was, instead of the shell. Password-protected sites are
+   never kept: their details must not be served without the backend saying so
+   each time. Lost on restart, which is fine. */
+const LAST_GOOD = new Map();
+const LAST_GOOD_MAX = 500;
+function remember(slug, data) {
+  LAST_GOOD.delete(slug);
+  LAST_GOOD.set(slug, data);
+  if (LAST_GOOD.size > LAST_GOOD_MAX) LAST_GOOD.delete(LAST_GOOD.keys().next().value);
+}
 
 // Same mapping index.html uses. Kept in step by a gate in marker-test.js:
 // a label in one and not the other means a couple silently gets the default.
@@ -183,9 +206,74 @@ function heroPreload(data) {
     String(url).replace(/&/g, "&amp;").replace(/"/g, "&quot;") + '">';
 }
 
+/* THE TAB TITLE, RIGHT FROM THE FIRST BYTE.
+
+   Every template file carries its own name in <title> ("Black Tie Timeless"),
+   and the couple's names only replace it when the template's script runs. Until
+   then the tab reads the template name, which is the one thing a couple's site
+   should never show a guest. The server knows the names, so it writes them.
+
+   Same casing rule as the templates' own titleCase, so the tab does not change
+   when hydration sets it again. A password-protected site gets its address in
+   title case instead - the same thing the runtime's lock screen shows - so a
+   gated couple's names are not put in the source of a public page. */
+const TITLE_LOWER = new Set(["and", "of", "the", "a", "&"]);
+function titleCase(str) {
+  return String(str || "").trim().split(/\s+/).map((w, i) => {
+    const lw = w.toLowerCase();
+    if (i > 0 && TITLE_LOWER.has(lw)) return lw;
+    return w.charAt(0).toUpperCase() + w.slice(1).toLowerCase();
+  }).join(" ");
+}
+function escapeHtml(s) {
+  return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+function withTitle(html, title) {
+  if (!title) return html;
+  return html.replace(/<title>[\s\S]*?<\/title>/i, () => "<title>" + escapeHtml(title) + "</title>");
+}
+function titleFromSlug(slug) {
+  return String(slug || "").replace(/[-_]+/g, " ").replace(/\b[a-z]/g, (c) => c.toUpperCase());
+}
+
+/* SCRIPTS MUST RUN WHERE THEY ARE WRITTEN.
+
+   The templates hide the page from a small script in <head> until the runtime
+   has put the couple's own words and photographs in. That only works if the
+   script runs during head parse. Cloudflare's Rocket Loader, when it is on for
+   the domain, holds every script back until the page has painted - so the
+   cover goes up too late and a guest watches the template's sample photographs
+   and name appear first, then change. data-cfasync="false" is Cloudflare's own
+   opt-out, per script. It means nothing anywhere else.
+
+   Exported: server.mjs applies the same to the template files it serves
+   directly. */
+export function keepScriptOrder(html) {
+  return String(html).replace(/<script(?![^>]*\bdata-cfasync=)/gi, '<script data-cfasync="false"');
+}
+
+/* A COVER THAT DOES NOT DEPEND ON A SCRIPT HAVING RUN.
+
+   Belt and braces for the same fault. This style is part of the HTML itself,
+   so the page is hidden from the first byte whatever happens to scripts. The
+   one-line script after it takes it away again; because it comes AFTER the
+   template's own cover script in the document, that one is already up, and
+   the runtime lifts it once the page is the couple's. If scripts are held
+   back, both wait together and the page stays covered - which is the point.
+
+   Three ways out, so it can never stay blank: the script; a 12 second ceiling
+   in CSS alone (the same ceiling the templates use); and <noscript> for a
+   browser with scripts off. */
+const SSR_VEIL =
+  '<style id="mp-veil-ssr">html{visibility:hidden;animation:mp-veil-ssr 0s linear 12s forwards}' +
+  "@keyframes mp-veil-ssr{to{visibility:visible}}</style>" +
+  "<noscript><style>html{visibility:visible!important;animation:none!important}</style></noscript>" +
+  '<script data-cfasync="false">(function(){var e=document.getElementById("mp-veil-ssr");' +
+  "if(e&&e.parentNode)e.parentNode.removeChild(e);})();</script>";
+
 function injectData(html, data) {
-  const tag = heroPreload(data) +
-    "<script>window.MP_SITE_DATA = " + inlineJson(data) + ";</script>";
+  const tag = heroPreload(data) + SSR_VEIL +
+    '<script data-cfasync="false">window.MP_SITE_DATA = ' + inlineJson(data) + ";</script>";
   /* Into <head>, because site-runtime.js loads at the foot of the body and
      must find this already set. Appending to the end of the document would be
      too late. */
@@ -219,7 +307,7 @@ function fallbackToShell(res, why) {
   const shell = readPublic("index.html");
   if (shell) {
     res.setHeader("X-Mp-Site-Fallback", why);
-    return send(res, shell, 0);
+    return send(res, keepScriptOrder(shell), 0);
   }
   res.status(500).send("Unable to load site");
 }
@@ -233,17 +321,36 @@ export default async function handler(req, res) {
   if (!slugOk) return fallbackToShell(res, "bad-slug");
 
   let data = null;
+  let why = "";
+  const started = Date.now();
   try {
     const r = await fetchWithTimeout(
       `${API_BASE}/wedding-site/${encodeURIComponent(slug)}`, FETCH_TIMEOUT_MS);
-    if (!r.ok) return fallbackToShell(res, "upstream-" + r.status);
-    data = await r.json();
+    if (r.ok) data = await r.json();
+    else why = "upstream-" + r.status;
   } catch (err) {
-    console.warn("[site] lookup failed for slug=%s:", slug, err && err.message);
-    return fallbackToShell(res, "lookup-failed");
+    why = "lookup-failed";
+    console.warn("[site] lookup failed for slug=%s after %dms:", slug, Date.now() - started, err && err.message);
   }
+  const took = Date.now() - started;
+  /* One line per slow or failed lookup, so the reason a guest saw the shell
+     can be read from the log afterwards rather than guessed at. */
+  if (took > 2500 || why) console.warn("[site] slug=%s lookup %dms %s", slug, took, why || "ok");
 
-  if (!data || typeof data !== "object") return fallbackToShell(res, "empty-payload");
+  if (data && typeof data === "object") {
+    if (data.password_required) LAST_GOOD.delete(slug);
+    else remember(slug, data);
+  } else if (!why) {
+    why = "empty-payload";
+  }
+  if (why) {
+    /* The backend failed or was too slow. A site that does not exist (404) or
+       was refused must not be resurrected from memory; anything else may be. */
+    const kept = /^upstream-4\d\d$/.test(why) ? null : LAST_GOOD.get(slug);
+    if (!kept) { if (/^upstream-4\d\d$/.test(why)) LAST_GOOD.delete(slug); return fallbackToShell(res, why); }
+    res.setHeader("X-Mp-Site-Stale", why);
+    data = kept;
+  }
 
   const file = templateFor(data);
   const html = readPublic(file);
@@ -251,10 +358,12 @@ export default async function handler(req, res) {
 
   /* Gated sites get the template and not the data. The runtime fetches it
      after the password is accepted. */
-  if (data.password_required) return send(res, html, 0);
+  if (data.password_required) {
+    return send(res, keepScriptOrder(withTitle(html, titleFromSlug(slug))), 0);
+  }
 
   const withData = injectData(html, data);
   if (!withData) return fallbackToShell(res, "no-head");
 
-  return send(res, withData, 0);
+  return send(res, keepScriptOrder(withTitle(withData, titleCase(data.couple_names))), 0);
 }
