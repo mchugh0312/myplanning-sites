@@ -23,7 +23,7 @@ import zlib from "node:zlib";
 import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 
-import siteHandler from "./api/site.js";
+import siteHandler, { keepScriptOrder } from "./api/site.js";
 import ogHandler from "./api/og.js";
 import { handleGo } from "./lib/registry/handler.mjs";
 import { createSoftr } from "./lib/registry/softr.mjs";
@@ -85,8 +85,11 @@ function loadFile(relPath) {
     if (full === PUBLIC || !full.startsWith(PUBLIC + path.sep)) throw new Error("outside public");
     const stat = fs.statSync(full);
     if (!stat.isFile()) throw new Error("not a file");
-    const body = fs.readFileSync(full);
+    let body = fs.readFileSync(full);
     const type = TYPES[path.extname(full).toLowerCase()] || "application/octet-stream";
+    // Pages: mark every script so Cloudflare's Rocket Loader leaves it where
+    // it is (see keepScriptOrder in api/site.js for why that matters).
+    if (/^text\/html/.test(type)) body = Buffer.from(keepScriptOrder(body.toString("utf8")), "utf8");
     entry = {
       body, type,
       etag: '"' + crypto.createHash("sha1").update(body).digest("base64url").slice(0, 20) + '"',
