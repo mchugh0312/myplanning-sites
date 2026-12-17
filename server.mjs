@@ -265,4 +265,8 @@ server.listen(PORT, "0.0.0.0", () => {
 });
 
 // A deploy sends SIGTERM: stop taking new requests, let the open ones finish.
-process.on("SIGTERM", () => { flushCounts(); server.close(() => process.exit(0)); setTimeout(() => process.exit(0), 10000).unref(); });
+// The vendor stats are sent before closing, so a deploy doesn't lose them.
+process.on("SIGTERM", () => {
+  setTimeout(() => process.exit(0), 10000).unref();
+  Promise.resolve().then(flushCounts).catch(() => {}).finally(() => server.close(() => process.exit(0)));
+});
