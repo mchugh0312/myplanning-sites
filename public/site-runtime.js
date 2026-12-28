@@ -265,39 +265,65 @@
      to the couple. */
   window._rsvpQuestions = [];
 
-  function rsvpQuestionsHtml() {
+  /* One set of questions for ONE person. `attr` is the data attribute the
+     controls carry, which is how the answers are found again at submit time:
+       data-q-id    the guest replying
+       data-pq-id   their plus-one
+       data-hq-id   a household member
+       data-hpq-id  a household member's plus-one
+     Every person on the form answers for themselves; each person's answers
+     are saved on their own guest record. `labelClass` lets the household
+     cards keep their own label styling. */
+  var _rsvpQSeq = 0;
+  function rsvpQuestionRows(attr, labelClass) {
     var qs = Array.isArray(window._rsvpQuestions) ? window._rsvpQuestions : [];
     var out = '';
     qs.slice(0, 5).forEach(function (q) {
       if (!q || !q.id || !q.label) return;
-      var id = 'rsvpQ_' + String(q.id).replace(/[^A-Za-z0-9_-]/g, '');
+      var id = 'rsvpQ' + (++_rsvpQSeq) + '_' + String(q.id).replace(/[^A-Za-z0-9_-]/g, '');
       var label = esc(q.label) + (q.required ? ' *' : '');
       var control;
       if (q.type === 'yesno' || q.type === 'choice') {
         var opts = q.type === 'yesno' ? ['Yes', 'No'] : (Array.isArray(q.options) ? q.options : []);
         if (!opts.length) return;
-        control = '<select class="rsvp-select" id="' + id + '" data-q-id="' + esc(q.id) + '">' +
+        control = '<select class="rsvp-select" id="' + id + '" ' + attr + '="' + esc(q.id) + '">' +
           '<option value="">Select</option>' +
           opts.map(function (o) { return '<option value="' + esc(o) + '">' + esc(o) + '</option>'; }).join('') +
           '</select>';
       } else {
         control = '<input class="rsvp-text-input" type="text" maxlength="300" id="' + id + '" ' +
-          'data-q-id="' + esc(q.id) + '" placeholder="Your answer">';
+          attr + '="' + esc(q.id) + '" placeholder="Your answer" ' +
+          'style="width:100%;box-sizing:border-box">';
       }
       out += '<div class="rsvp-field-row full rsvp-question-row" style="margin-bottom:0.75rem">' +
-        '<label class="rsvp-event-label" for="' + id + '" style="display:block">' + label + '</label>' +
+        '<label class="' + (labelClass || 'rsvp-event-label') + '" for="' + id + '" style="display:block">' + label + '</label>' +
         control + '</div>';
     });
-    return out ? '<div class="rsvp-questions" id="rsvpQuestions">' + out + '</div>' : '';
+    return out;
   }
 
-  /* What the guest answered: { answers: {question id: answer}, missing: the
-     label of the first required question left blank, or '' }. */
-  function rsvpCollectAnswers() {
+  // The guest replying: asked once, just above their message to the couple.
+  function rsvpQuestionsHtml() {
+    var rows = rsvpQuestionRows('data-q-id');
+    return rows ? '<div class="rsvp-questions" id="rsvpQuestions">' + rows + '</div>' : '';
+  }
+
+  // Anyone else on the form. Sits inside that person's dietary block, so it
+  // shows and hides with it: only for someone who is coming.
+  function rsvpQuestionsFor(attr, labelClass) {
+    var rows = rsvpQuestionRows(attr, labelClass);
+    return rows ? '<div class="rsvp-questions rsvp-questions-other" style="margin-top:0.6rem">' + rows + '</div>' : '';
+  }
+
+  /* What one person answered: { answers: {question id: answer}, missing: the
+     label of the first required question left blank, or '' }. `scope` is the
+     element holding their controls; a hidden or absent one gives nothing. */
+  function rsvpCollectAnswers(scope, attr) {
     var answers = {}, missing = '';
+    if (!scope) return { answers: answers, missing: missing };
     var qs = Array.isArray(window._rsvpQuestions) ? window._rsvpQuestions : [];
-    document.querySelectorAll('#rsvpQuestions [data-q-id]').forEach(function (el) {
-      var qid = el.getAttribute('data-q-id');
+    scope.querySelectorAll('[' + attr + ']').forEach(function (el) {
+      var qid = el.getAttribute(attr);
       var val = String(el.value || '').trim();
       if (val) answers[qid] = val;
       else if (!missing) {
@@ -840,6 +866,7 @@
             '<label class="rsvp-event-label" style="display:block">Your plus one\'s dietary needs</label>' +
             '<textarea class="rsvp-textarea" rows="2" data-p-field="dietary" ' +
               'placeholder="Allergies or dietary requirements?"></textarea>' +
+            rsvpQuestionsFor('data-pq-id') +
           '</div>' +
         '</div>' +
         '<div class="rsvp-household" id="rsvpHousehold">' +
@@ -1353,7 +1380,7 @@
       var pd = document.querySelector('[data-p-field="dietary"]');
       if (pd) pd.value = '';
       // MP-628: and their answers to the couple's questions.
-      document.querySelectorAll('#rsvpQuestions [data-q-id]').forEach(function (q) { q.value = ''; });
+      document.querySelectorAll('[data-q-id],[data-pq-id]').forEach(function (q) { q.value = ''; });
     }
 
     var _members = Array.isArray(json && json.household_members) ? json.household_members : [];
@@ -1656,6 +1683,7 @@
           '<textarea class="rsvp-textarea" rows="1" data-h-field="dietary" ' +
             'placeholder="' + esc('Allergies or dietary needs for ' + (m.name || 'this guest') + '?') + '" ' +
             'style="width:100%;box-sizing:border-box;resize:vertical"></textarea>' +
+          rsvpQuestionsFor('data-hq-id', 'rsvp-household-event-label') +
         '</div>' +
         /* Their guest's allergies, after the member's own. A guest's needs
            listed above the person bringing them read as an ordering mistake,
@@ -1669,6 +1697,7 @@
                 'data-h-field="plus-one-dietary" ' +
                 'style="width:100%;box-sizing:border-box;resize:vertical" ' +
                 'placeholder="Allergies or dietary requirements?"></textarea>' +
+              rsvpQuestionsFor('data-hpq-id', 'rsvp-household-event-label') +
             '</div>'
           : '');
       list.appendChild(row);
@@ -1933,6 +1962,9 @@
     // Plus-one and household answers ride along with the first event so they're
     // recorded once rather than duplicated per event.
     var extraGuests = [];
+    // MP-628: the first required question somebody OTHER than the guest
+    // replying left blank, as "Name: question". Checked once everyone is read.
+    var _qaOtherMissing = '';
     /* A plus-one added on this visit and one that already existed are now the
        same thing: both answer on the event rows, so both are read below. The
        separate card this used to build no longer exists. */
@@ -1980,7 +2012,12 @@
       });
       if (pEvents2.length) {
         var pDietEl = document.querySelector('[data-p-field="dietary"]');
+        var _pBox = document.querySelector('.rsvp-plus-one-dietary');
+        var _pComing = pEvents2.some(function (e) { return e.attending === 'yes'; });
+        var _pQa = rsvpCollectAnswers(_pBox && _pBox.style.display !== 'none' ? _pBox : null, 'data-pq-id');
+        if (_pQa.missing && _pComing && !_qaOtherMissing) _qaOtherMissing = 'your plus one: ' + _pQa.missing;
         extraGuests.push({
+          answers: _pQa.answers,
           name: _rsvpState.plusOneName && _rsvpState.plusOneName !== 'Your plus one'
             ? _rsvpState.plusOneName
             : (_rsvpState.existingPlusOne.name || ''),
@@ -2049,7 +2086,12 @@
           if (hpEvents.length) {
             var hpDietEl = hr.querySelector('[data-h-field="plus-one-dietary"]');
             var hpExisting = hr.getAttribute('data-plus-one-id') || '';
+            var _hpBox = hr.querySelector('.rsvp-hh-plus-one-dietary-wrap');
+            var _hpComing = hpEvents.some(function (e) { return e.attending === 'yes'; });
+            var _hpQa = rsvpCollectAnswers(_hpBox && _hpBox.style.display !== 'none' ? _hpBox : null, 'data-hpq-id');
+            if (_hpQa.missing && _hpComing && !_qaOtherMissing) _qaOtherMissing = hpName + ': ' + _hpQa.missing;
             extraGuests.push({
+              answers: _hpQa.answers,
               name: hpName,
               guest_id: hpExisting,
               meal: '',
@@ -2095,7 +2137,15 @@
            backend that has not been redeployed yet still records something sane.
            Same reasoning as the primary payload below — the two are separate
            deploys and the guest is the one who pays for a mismatch. */
+        var _hBox = hr.querySelector('.rsvp-household-dietary');
+        var _hQa = rsvpCollectAnswers(hComing && _hBox && _hBox.style.display !== 'none' ? _hBox : null, 'data-hq-id');
+        if (_hQa.missing && hComing && !_qaOtherMissing) {
+          var _hNm = hr.querySelector('.rsvp-household-name');
+          var _hNmText = (_hNm && _hNm.firstChild && _hNm.firstChild.nodeType === 3) ? _hNm.firstChild.textContent.trim() : '';
+          _qaOtherMissing = (_hNmText || 'another guest in your party') + ': ' + _hQa.missing;
+        }
         householdRsvps.push({
+          answers: _hQa.answers,
           guest_id: gid,
           attending: hEvents[0].attending,
           meal_preference: meal ? (meal.value || '') : '',
@@ -2199,15 +2249,20 @@
        for a guest who is coming to something: someone sending regrets is not
        held up over a song request. Sent only when there is an answer, so the
        request is byte for byte what it was on a site with no questions. */
-    var _qa = rsvpCollectAnswers();
+    var _qa = rsvpCollectAnswers(document.getElementById('rsvpQuestions'), 'data-q-id');
     var _coming = answered.some(function (x) { return String(x.attending).toLowerCase() === 'yes'; });
-    if (_qa.missing && _coming) {
-      rsvpNotice('Please answer: ' + _qa.missing);
+    var _qaMissing = (_qa.missing && _coming) ? _qa.missing : _qaOtherMissing;
+    if (_qaMissing) {
+      rsvpNotice('Please answer' + ((_qa.missing && _coming) ? ': ' : ' for ') + _qaMissing);
       btn.disabled = false;
       btn.textContent = (btn.dataset && btn.dataset.idleLabel) || 'Send My RSVP';
       return;
     }
     if (Object.keys(_qa.answers).length) payloads[0].answers = _qa.answers;
+    // Nobody answered anything: leave the request exactly as it was before.
+    extraGuests.concat(householdRsvps).forEach(function (x) {
+      if (x && x.answers && !Object.keys(x.answers).length) delete x.answers;
+    });
 
     Promise.all(payloads.map(function (body) {
       return fetch(API + '/rsvp', {
