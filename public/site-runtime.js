@@ -257,6 +257,56 @@
      the wedding-wide list"; present but empty means "this event serves no
      meal". The two are deliberately different. */
   window._rsvpEntreeByEvent = {};
+  /* MP-628 (12/28). The couple's own questions ("Song request?", "Need a
+     shuttle?"), from rsvp_config.questions: [{id, label, type, options,
+     required}], type "text" | "yesno" | "choice". Empty by default, and then
+     nothing below renders or is sent: a site with no questions is unchanged.
+     Asked once per reply, of the person replying, just above their message
+     to the couple. */
+  window._rsvpQuestions = [];
+
+  function rsvpQuestionsHtml() {
+    var qs = Array.isArray(window._rsvpQuestions) ? window._rsvpQuestions : [];
+    var out = '';
+    qs.slice(0, 5).forEach(function (q) {
+      if (!q || !q.id || !q.label) return;
+      var id = 'rsvpQ_' + String(q.id).replace(/[^A-Za-z0-9_-]/g, '');
+      var label = esc(q.label) + (q.required ? ' *' : '');
+      var control;
+      if (q.type === 'yesno' || q.type === 'choice') {
+        var opts = q.type === 'yesno' ? ['Yes', 'No'] : (Array.isArray(q.options) ? q.options : []);
+        if (!opts.length) return;
+        control = '<select class="rsvp-select" id="' + id + '" data-q-id="' + esc(q.id) + '">' +
+          '<option value="">Select</option>' +
+          opts.map(function (o) { return '<option value="' + esc(o) + '">' + esc(o) + '</option>'; }).join('') +
+          '</select>';
+      } else {
+        control = '<input class="rsvp-text-input" type="text" maxlength="300" id="' + id + '" ' +
+          'data-q-id="' + esc(q.id) + '" placeholder="Your answer">';
+      }
+      out += '<div class="rsvp-field-row full rsvp-question-row" style="margin-bottom:0.75rem">' +
+        '<label class="rsvp-event-label" for="' + id + '" style="display:block">' + label + '</label>' +
+        control + '</div>';
+    });
+    return out ? '<div class="rsvp-questions" id="rsvpQuestions">' + out + '</div>' : '';
+  }
+
+  /* What the guest answered: { answers: {question id: answer}, missing: the
+     label of the first required question left blank, or '' }. */
+  function rsvpCollectAnswers() {
+    var answers = {}, missing = '';
+    var qs = Array.isArray(window._rsvpQuestions) ? window._rsvpQuestions : [];
+    document.querySelectorAll('#rsvpQuestions [data-q-id]').forEach(function (el) {
+      var qid = el.getAttribute('data-q-id');
+      var val = String(el.value || '').trim();
+      if (val) answers[qid] = val;
+      else if (!missing) {
+        var q = qs.filter(function (x) { return x && String(x.id) === qid; })[0];
+        if (q && q.required) missing = String(q.label || '');
+      }
+    });
+    return { answers: answers, missing: missing };
+  }
 
   var MEAL_OPTIONS = [
     { v: '', l: 'Meal type' },
@@ -815,6 +865,7 @@
            then your plus-one's: asking about a guest's allergies before your
            own read as an ordering mistake. */
 
+        rsvpQuestionsHtml() +
         '<div class="rsvp-field-row full" style="margin-bottom:0.5rem">' +
           '<textarea class="rsvp-textarea" rows="2" id="rsvpMessage" ' +
             'placeholder="Message for the couple (optional)"></textarea>' +
@@ -1301,6 +1352,8 @@
       });
       var pd = document.querySelector('[data-p-field="dietary"]');
       if (pd) pd.value = '';
+      // MP-628: and their answers to the couple's questions.
+      document.querySelectorAll('#rsvpQuestions [data-q-id]').forEach(function (q) { q.value = ''; });
     }
 
     var _members = Array.isArray(json && json.household_members) ? json.household_members : [];
@@ -2141,6 +2194,20 @@
     payloads[0].plus_one = extraGuests.length > 0;
     payloads[0].extra_guests = extraGuests;
     payloads[0].household_rsvps = householdRsvps;
+
+    /* MP-628: the couple's own questions. A required one is only insisted on
+       for a guest who is coming to something: someone sending regrets is not
+       held up over a song request. Sent only when there is an answer, so the
+       request is byte for byte what it was on a site with no questions. */
+    var _qa = rsvpCollectAnswers();
+    var _coming = answered.some(function (x) { return String(x.attending).toLowerCase() === 'yes'; });
+    if (_qa.missing && _coming) {
+      rsvpNotice('Please answer: ' + _qa.missing);
+      btn.disabled = false;
+      btn.textContent = (btn.dataset && btn.dataset.idleLabel) || 'Send My RSVP';
+      return;
+    }
+    if (Object.keys(_qa.answers).length) payloads[0].answers = _qa.answers;
 
     Promise.all(payloads.map(function (body) {
       return fetch(API + '/rsvp', {
@@ -9410,6 +9477,9 @@
     // 2. RSVP entree options must be set before the template builds its blocks.
     if (d.rsvp_config && d.rsvp_config.entreesByEvent && typeof d.rsvp_config.entreesByEvent === 'object') {
       window._rsvpEntreeByEvent = d.rsvp_config.entreesByEvent;
+    }
+    if (d.rsvp_config && Array.isArray(d.rsvp_config.questions)) {
+      window._rsvpQuestions = d.rsvp_config.questions;      // MP-628
     }
     if (d.rsvp_config && Array.isArray(d.rsvp_config.entrees) && d.rsvp_config.entrees.length) {
       window._rsvpEntreeOptions = d.rsvp_config.entrees
