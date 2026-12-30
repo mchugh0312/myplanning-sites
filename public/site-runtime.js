@@ -10427,8 +10427,13 @@
             var px = Number(e.data.x), py = Number(e.data.y);
             if (isFinite(py) && py >= 0) {
               var edge = 56, vh = window.innerHeight;
-              if (py < edge) window.scrollBy(0, -28);
-              else if (py > vh - edge) window.scrollBy(0, 28);
+              /* 'instant': the designs set smooth scrolling on the page, and a
+                 smooth scroll restarted on every message barely moves at all. */
+              var dy = py < edge ? -28 : (py > vh - edge ? 28 : 0);
+              if (dy) {
+                try { window.scrollBy({ top: dy, left: 0, behavior: 'instant' }); }
+                catch (err2) { window.scrollBy(0, dy); }
+              }
             }
             var hitP = (isFinite(px) && isFinite(py) && px >= 0 && py >= 0) ? _spotAt(px, py) : null;
             _spotBoxes.forEach(function (b) { b.node.classList.toggle('mp-spot-over', b === hitP); });
