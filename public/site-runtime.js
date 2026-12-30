@@ -5965,6 +5965,18 @@
     };
     if (Array.isArray(d.hero_images)) d.hero_images = d.hero_images.map(take);
     if (typeof d.hero_image === 'string' && d.hero_image) d.hero_image = take(d.hero_image);
+    /* MP-455: photos the couple placed in a named spot carry a position the
+       same way, and count as their own wherever they show. */
+    if (d.photo_spots && typeof d.photo_spots === 'object' && !Array.isArray(d.photo_spots)) {
+      var placed = {};
+      Object.keys(d.photo_spots).forEach(function (k) {
+        var v = take(d.photo_spots[k]);
+        if (typeof v === 'string' && /^https?:\/\//i.test(v) && /^[a-z][a-z0-9]{0,23}$/.test(k)) placed[k] = v;
+      });
+      d.photo_spots = placed;
+    } else {
+      d.photo_spots = {};
+    }
   }
 
   /* The top section that holds the photos. Modern Minimal's #hero is only its
@@ -6274,6 +6286,321 @@
 
       releaseContentImages();
     } catch (e) { releaseContentImages(); }
+  }
+
+
+  /* ==========================================================================
+     PHOTO SPOTS (MP-455)
+     ==========================================================================
+     Every place a design shows one of the couple's photographs is a named
+     spot. Left alone, a spot is filled the way it always was, from the Homepage
+     images in order. The couple can also PLACE a photo in a spot: in the
+     editor's Live Preview they drag one of their photos onto it, or press
+     Change Photo on it and pick one. A placed photo stays in its spot whatever
+     order the Homepage images are in, and comes with the site when it is
+     published: the payload carries photo_spots, { spot name: address }.
+
+     The same spot name means the same place on every design that has it (hero
+     is always the top photo), so a placed photo follows the couple from one
+     design to another where there is somewhere for it to go.
+
+     Declared per design, like CONTENT_IMAGES: which pictures are the couple's
+     and which are ornament cannot be worked out from the page.
+
+       bg    the design paints it as a background, not an <img>
+       each  one spot per match, numbered: story, story2, story3
+       also  a second element that mirrors the spot (Golden Hour's menu panel)
+
+     Heirloom Bloom's slideshow IS the Homepage list, so there a placed photo
+     takes that slide's place in the list before the slideshow is built. */
+  var PHOTO_SPOTS = {
+    pressedpetals:    [{ k: 'hero', sel: '#heroImg' }, { k: 'needtoknow', sel: '#needToKnowBg', bg: true }],
+    coastalchic:      [{ k: 'hero', sel: '#heroImg' }, { k: 'travel', sel: '#travelImg' }],
+    modernminimal:    [{ k: 'hero', sel: '#heroImg' }, { k: 'hero2', sel: '#heroPairA' }, { k: 'hero3', sel: '#heroPairB' }],
+    regalboho:        [{ k: 'hero', sel: '#heroImg' }],
+    sageandstill:     [{ k: 'hero', sel: '#heroImg' }],
+    whimsicalromance: [{ k: 'hero', sel: '#heroImg' }, { k: 'accommodations', sel: '.accom-photo' }],
+    goldenhour:       [{ k: 'hero', sel: '#heroCol1', bg: true, also: '#menuPhoto' },
+                       { k: 'hero2', sel: '#heroCol2', bg: true }, { k: 'hero3', sel: '#heroCol3', bg: true },
+                       { k: 'accommodations', sel: '#accomPhoto' }, { k: 'travel', sel: '#travelPhoto' }],
+    blacktietimeless: [{ k: 'events', sel: '.other-event-photo', each: true }],
+    vintagelovestory: [{ k: 'story', sel: '#storyPhotos img', each: true }],
+    heirloombloom:    [{ k: 'hero', sel: '#heroCarousel .hero-slide:not(.hero-slide-clone) img', each: true, list: true }]
+  };
+  var SPOT_LABELS = {
+    hero: 'Top photo', needtoknow: 'Need to Knows', travel: 'Travel',
+    accommodations: 'Hotels', events: 'Event card', story: 'Our Story'
+  };
+  var _spotPins = {};      // what the payload placed, spot name -> address
+  var _spotEdit = false;   // controls on: only in the editor's Live Preview
+  var _spotDrag = false;   // the editor says a photo is being dragged
+  var _spotBoxes = [];     // the outlines and buttons drawn over the spots
+
+  function _spotLabel(key, numbered) {
+    var m = /^([a-z]+?)(\d*)$/.exec(key) || [];
+    var base = SPOT_LABELS[m[1]] || 'Photo';
+    if (m[2]) return base + ' ' + m[2];
+    return numbered ? base + ' 1' : base;
+  }
+  function _spotList() {
+    var out = [], defs = PHOTO_SPOTS[TID] || [];
+    var manyHero = defs.some(function (s) { return s.k === 'hero2'; });
+    defs.forEach(function (s) {
+      var nodes;
+      try { nodes = document.querySelectorAll(s.sel); } catch (e) { return; }
+      Array.prototype.forEach.call(nodes, function (el, i) {
+        var key = s.each ? s.k + (i ? (i + 1) : '') : s.k;
+        var numbered = s.each ? nodes.length > 1 : (manyHero && s.k === 'hero');
+        out.push({ key: key, label: _spotLabel(key, numbered), el: el, bg: !!s.bg, also: s.also || '', list: !!s.list });
+      });
+    });
+    return out;
+  }
+  function _spotRead(el, bg) {
+    return bg ? _heroBgUrl(el) : (el.getAttribute('src') || '');
+  }
+  function _spotWrite(el, bg, url) {
+    if (!el || !url) return;
+    if (bg) {
+      el.style.backgroundImage = "url('" + String(url).replace(/'/g, '%27') + "')";
+      try {
+        if (!el.style.backgroundSize && getComputedStyle(el).backgroundSize === 'auto') {
+          el.style.backgroundSize = 'cover';
+          if (!el.style.backgroundPosition) el.style.backgroundPosition = 'center';
+        }
+      } catch (e) {}
+    } else {
+      el.src = url;
+      el.removeAttribute('srcset');
+      el.style.visibility = '';
+    }
+  }
+  /* Before a design fills its spots again, put back what each spot held before
+     a photo was placed in it. Without this a spot the design does not refill
+     would keep a photo the couple has just taken out of it. */
+  function _spotRestore() {
+    try {
+      Array.prototype.forEach.call(document.querySelectorAll('[data-mp-spot-auto]'), function (el) {
+        var was = el.getAttribute('data-mp-spot-auto') || '';
+        var bg = el.getAttribute('data-mp-spot-bg') === '1';
+        el.removeAttribute('data-mp-spot-auto');
+        el.removeAttribute('data-mp-spot-bg');
+        if (was) _spotWrite(el, bg, was);
+      });
+    } catch (e) {}
+  }
+  function _spotPlace(el, bg, url) {
+    var cur = _spotRead(el, bg);
+    if (cur && _heroKey(cur) === _heroKey(url)) return;
+    if (!el.hasAttribute('data-mp-spot-auto')) {
+      el.setAttribute('data-mp-spot-auto', cur);
+      el.setAttribute('data-mp-spot-bg', bg ? '1' : '0');
+    }
+    _spotWrite(el, bg, url);
+  }
+  /* Heirloom Bloom: the placed photos take their slides in the list. A photo
+     placed on the slide just past the end adds a slide. */
+  function _spotListData(d) {
+    try {
+      var defs = PHOTO_SPOTS[TID] || [];
+      if (!defs.length || !defs[0].list) return d;
+      var pins = (d && d.photo_spots) || {};
+      var list = (Array.isArray(d.hero_images) ? d.hero_images : (d.hero_image ? [d.hero_image] : [])).filter(Boolean);
+      var changed = false;
+      for (var i = 0; i < 24; i++) {
+        var u = pins[defs[0].k + (i ? (i + 1) : '')];
+        if (!u || i > list.length) continue;
+        if (list[i] !== u) { list[i] = u; changed = true; }
+      }
+      if (!changed) return d;
+      return Object.assign({}, d, { hero_images: list, hero_image: list[0] });
+    } catch (e) { return d; }
+  }
+  function applyPhotoSpots(d) {
+    try {
+      var pins = (d && d.photo_spots) || {};
+      _spotPins = pins;
+      _spotList().forEach(function (sp) {
+        var url = pins[sp.key];
+        if (!url || sp.list) return;
+        _spotPlace(sp.el, sp.bg, url);
+        if (sp.also) {
+          var twin = null;
+          try { twin = document.querySelector(sp.also); } catch (e) {}
+          if (twin) _spotPlace(twin, true, url);
+        }
+      });
+    } catch (e) {}
+    try { if (_spotEdit) _spotDraw(); } catch (e) {}
+  }
+
+  /* --- The editor's controls. Drawn in a layer of their own over the page, so
+     no design's markup or stylesheet is touched and nothing can shift. --- */
+  function _spotLayer() {
+    var layer = document.getElementById('mp-spot-layer');
+    if (layer) return layer;
+    var st = document.createElement('style');
+    st.id = 'mp-spot-css';
+    st.textContent =
+      '#mp-spot-layer{position:fixed;inset:0;z-index:2147482000;pointer-events:none;}' +
+      '.mp-spot-box{position:fixed;box-sizing:border-box;pointer-events:none;border:2px dashed transparent;border-radius:4px;transition:background .15s,border-color .15s;}' +
+      '.mp-spot-chip{all:unset;position:absolute;left:8px;top:8px;box-sizing:border-box;max-width:calc(100% - 16px);padding:5px 11px;border-radius:999px;' +
+        'background:rgba(20,20,20,.66);color:#fff;font:600 11px/1.3 "Open Sans",system-ui,sans-serif;letter-spacing:0;text-transform:none;' +
+        'white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer;pointer-events:auto;opacity:0;transition:opacity .15s;}' +
+      '.mp-spot-chip:hover,.mp-spot-chip:focus-visible{background:rgba(20,20,20,.86);}' +
+      '.mp-spot-box.mp-spot-hover .mp-spot-chip,#mp-spot-layer.mp-spot-touch .mp-spot-chip{opacity:1;}' +
+      '.mp-spot-name{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);max-width:calc(100% - 16px);box-sizing:border-box;padding:6px 12px;border-radius:999px;' +
+        'background:rgba(20,20,20,.72);color:#fff;font:600 12px/1.3 "Open Sans",system-ui,sans-serif;letter-spacing:0;text-transform:none;' +
+        'white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:none;}' +
+      '#mp-spot-layer.mp-spot-dragging .mp-spot-box{border-color:rgba(255,255,255,.95);background:rgba(75,82,68,.30);box-shadow:0 0 0 1px rgba(20,20,20,.35);}' +
+      '#mp-spot-layer.mp-spot-dragging .mp-spot-name{display:block;}' +
+      '#mp-spot-layer.mp-spot-dragging .mp-spot-chip{display:none;}' +
+      '#mp-spot-layer.mp-spot-dragging .mp-spot-box.mp-spot-over{background:rgba(75,82,68,.58);border-style:solid;}';
+    (document.head || document.documentElement).appendChild(st);
+    layer = document.createElement('div');
+    layer.id = 'mp-spot-layer';
+    try { if (window.matchMedia && window.matchMedia('(hover: none)').matches) layer.className = 'mp-spot-touch'; } catch (e) {}
+    document.body.appendChild(layer);
+    return layer;
+  }
+  /* Only what can actually be seen: on screen, and for a slideshow the slide
+     that is in its window. */
+  function _spotVisibleRect(el) {
+    var r = el.getBoundingClientRect();
+    if (r.width < 24 || r.height < 24) return null;
+    var vw = window.innerWidth, vh = window.innerHeight;
+    if (r.bottom < 4 || r.top > vh - 4 || r.right < 4 || r.left > vw - 4) return null;
+    try {
+      var cs = getComputedStyle(el);
+      if (cs.visibility === 'hidden' || cs.display === 'none') return null;
+    } catch (e) {}
+    var frame = el.closest ? el.closest('#heroCarousel') : null;
+    if (frame && frame.parentElement) {
+      var fr = frame.parentElement.getBoundingClientRect(), cx = r.left + r.width / 2;
+      if (cx < fr.left || cx > fr.right) return null;
+    }
+    return { left: Math.max(0, r.left), top: Math.max(0, r.top),
+             right: Math.min(vw, r.right), bottom: Math.min(vh, r.bottom) };
+  }
+  function _spotDraw() {
+    if (!_spotEdit) return;
+    var layer = _spotLayer(), spots = _spotList(), keep = [];
+    spots.forEach(function (sp, i) {
+      var r = _spotVisibleRect(sp.el);
+      if (!r) return;
+      var box = _spotBoxes[keep.length];
+      if (!box) {
+        var node = document.createElement('div');
+        node.className = 'mp-spot-box';
+        var chip = document.createElement('button');
+        chip.type = 'button';
+        chip.className = 'mp-spot-chip';
+        chip.textContent = 'Change Photo';
+        var name = document.createElement('span');
+        name.className = 'mp-spot-name';
+        node.appendChild(chip); node.appendChild(name);
+        layer.appendChild(node);
+        box = { node: node, chip: chip, name: name, sp: null };
+        chip.addEventListener('click', function (e) {
+          e.preventDefault(); e.stopPropagation();
+          var cur = box.sp; if (!cur) return;
+          try {
+            window.parent.postMessage({ type: 'MP_SPOT_PICK', spot: cur.key, label: cur.label, placed: !!_spotPins[cur.key] }, '*');
+          } catch (err) {}
+        });
+        _spotBoxes.push(box);
+      }
+      box.sp = sp;
+      var n = box.node.style;
+      n.display = 'block';
+      n.left = r.left + 'px'; n.top = r.top + 'px';
+      n.width = (r.right - r.left) + 'px'; n.height = (r.bottom - r.top) + 'px';
+      var title = 'Choose the photo for ' + sp.label + '. You can also drag a photo here.';
+      if (box.chip.title !== title) { box.chip.title = title; box.chip.setAttribute('aria-label', 'Change photo: ' + sp.label); }
+      var drop = 'Drop here: ' + sp.label;
+      if (box.name.textContent !== drop) box.name.textContent = drop;
+      keep.push(box);
+    });
+    for (var j = keep.length; j < _spotBoxes.length; j++) {
+      _spotBoxes[j].node.style.display = 'none';
+      _spotBoxes[j].sp = null;
+    }
+  }
+  function _spotAt(x, y) {
+    var hit = null, area = Infinity;
+    _spotBoxes.forEach(function (b) {
+      if (!b.sp || b.node.style.display === 'none') return;
+      var r = b.node.getBoundingClientRect();
+      if (x < r.left || x > r.right || y < r.top || y > r.bottom) return;
+      var a = r.width * r.height;
+      if (a < area) { area = a; hit = b; }
+    });
+    return hit;
+  }
+  function _spotSetDrag(on) {
+    _spotDrag = !!on;
+    var layer = document.getElementById('mp-spot-layer');
+    if (!layer) return;
+    layer.classList.toggle('mp-spot-dragging', _spotDrag);
+    if (!_spotDrag) _spotBoxes.forEach(function (b) { b.node.classList.remove('mp-spot-over'); });
+    /* A slideshow that moves on while a photo is held over it would take the
+       slide out from under the drop. */
+    try {
+      if (_spotDrag && window._carouselTimer) { clearInterval(window._carouselTimer); window._carouselTimer = null; }
+      if (!_spotDrag && typeof window.startCarouselAuto === 'function' && !window._carouselTimer) window.startCarouselAuto();
+    } catch (e) {}
+    _spotDraw();
+  }
+  function _spotStartEdit() {
+    if (_spotEdit) { _spotDraw(); return; }
+    if (!(PHOTO_SPOTS[TID] || []).length) return;
+    _spotEdit = true;
+    _spotLayer();
+    _spotDraw();
+    var tick = null;
+    var redraw = function () {
+      if (tick) return;
+      tick = setTimeout(function () { tick = null; try { _spotDraw(); } catch (e) {} }, 40);
+    };
+    window.addEventListener('scroll', redraw, true);
+    window.addEventListener('resize', redraw);
+    /* Pictures arrive, sections open, a slideshow moves on: keep the outlines
+       where the photos are. Ten boxes at most, so this costs nothing. */
+    setInterval(function () { try { _spotDraw(); } catch (e) {} }, 300);
+    document.addEventListener('pointermove', function (e) {
+      if (_spotDrag) return;
+      var hit = _spotAt(e.clientX, e.clientY);
+      _spotBoxes.forEach(function (b) { b.node.classList.toggle('mp-spot-hover', b === hit); });
+    }, true);
+    document.addEventListener('pointerleave', function () {
+      _spotBoxes.forEach(function (b) { b.node.classList.remove('mp-spot-hover'); });
+    });
+    /* A photo dragged in from the editor. The editor says when one is in the
+       air (MP_SPOT_DRAG), so nothing else dragged over the page is taken. */
+    var over = function (e) {
+      if (!_spotDrag) return;
+      var hit = _spotAt(e.clientX, e.clientY);
+      _spotBoxes.forEach(function (b) { b.node.classList.toggle('mp-spot-over', b === hit); });
+      if (!hit) return;
+      e.preventDefault();
+      try { e.dataTransfer.dropEffect = 'move'; } catch (err) {}
+    };
+    document.addEventListener('dragenter', over, true);
+    document.addEventListener('dragover', over, true);
+    document.addEventListener('drop', function (e) {
+      if (!_spotDrag) return;
+      var hit = _spotAt(e.clientX, e.clientY);
+      if (!hit || !hit.sp) return;
+      e.preventDefault(); e.stopPropagation();
+      var url = '';
+      try { url = e.dataTransfer.getData('text/x-mp-photo') || ''; } catch (err) {}
+      if (!/^https?:\/\//i.test(url)) url = '';
+      var sp = hit.sp;
+      /* Shown at once; the editor then sends the page again with it placed. */
+      if (url && !sp.list) { try { _spotPlace(sp.el, sp.bg, url.replace(_HERO_POS_RE, '')); } catch (err) {} }
+      try { window.parent.postMessage({ type: 'MP_SPOT_DROP', spot: sp.key, label: sp.label, url: url }, '*'); } catch (err) {}
+      _spotSetDrag(false);
+    }, true);
   }
 
   function syncMenuLinks(d) {
@@ -9652,6 +9979,11 @@
         }
       } catch (e) {}
 
+      /* MP-455. Spots go back to what they held, then the design fills them
+         as it always has; the placed photos go on afterwards. */
+      _spotRestore();
+      d = _spotListData(d);
+
       if (typeof window.hydrateTemplate === 'function') window.hydrateTemplate(d);
     } catch (err) {
       console.error('[site-runtime] hydrateTemplate failed:', err);
@@ -9660,6 +9992,7 @@
     // Renames run before the mobile nav is built, so the drawer copies the new
     // labels rather than the template's originals.
     purgeSampleImages(d);
+    applyPhotoSpots(d);
     try { _heroApplyPositions(); setTimeout(function () { try { _heroApplyPositions(); } catch (e) {} }, 60); } catch (e) {}
 
     applySectionHeadings(d);
@@ -10043,6 +10376,14 @@
         }
         if (e.data.type === 'MP_HERO_EDIT') {
           try { if (e.data.on) _heroStartEdit(); } catch (err) {}
+          return;
+        }
+        if (e.data.type === 'MP_SPOT_EDIT') {
+          try { if (e.data.on) _spotStartEdit(); } catch (err) {}
+          return;
+        }
+        if (e.data.type === 'MP_SPOT_DRAG') {
+          try { if (_spotEdit) _spotSetDrag(!!e.data.on); } catch (err) {}
           return;
         }
         if (e.data.type === 'MP_SCROLL_TO') {
