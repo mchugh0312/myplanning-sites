@@ -6334,6 +6334,8 @@
   var _spotPins = {};      // what the payload placed, spot name -> address
   var _spotEdit = false;   // controls on: only in the editor's Live Preview
   var _spotDrag = false;   // the editor says a photo is being dragged
+  var _spotDragOffAt = 0;  // when the editor last said the drag had ended
+  var _spotOverSent = { key: null, at: 0 };
   var _spotBoxes = [];     // the outlines and buttons drawn over the spots
 
   function _spotLabel(key, numbered) {
@@ -6537,7 +6539,25 @@
     });
     return hit;
   }
+  /* A photo is in the air, or was until a moment ago. Letting go ends the
+     drag in the editor and drops the photo here at the same instant, in two
+     separate pages; the editor's "it has ended" can arrive before the drop
+     does, and the drop must still count. */
+  function _spotDragLive() {
+    return _spotDrag || (Date.now() - _spotDragOffAt < 1500);
+  }
+  /* Tell the editor which spot the photo is over, as it moves. The editor
+     places the photo from this when the drag ends, so a drop still works in a
+     browser that never delivers the drop itself to this page. */
+  function _spotSayOver(sp) {
+    var key = sp ? sp.key : '';
+    var now = Date.now();
+    if (key === _spotOverSent.key && now - _spotOverSent.at < 120) return;
+    _spotOverSent = { key: key, at: now };
+    try { window.parent.postMessage({ type: 'MP_SPOT_OVER', spot: key, label: sp ? sp.label : '' }, '*'); } catch (err) {}
+  }
   function _spotSetDrag(on) {
+    if (_spotDrag && !on) _spotDragOffAt = Date.now();
     _spotDrag = !!on;
     var layer = document.getElementById('mp-spot-layer');
     if (!layer) return;
@@ -6578,17 +6598,27 @@
     /* A photo dragged in from the editor. The editor says when one is in the
        air (MP_SPOT_DRAG), so nothing else dragged over the page is taken. */
     var over = function (e) {
-      if (!_spotDrag) return;
+      if (!_spotDragLive()) return;
       var hit = _spotAt(e.clientX, e.clientY);
       _spotBoxes.forEach(function (b) { b.node.classList.toggle('mp-spot-over', b === hit); });
+      _spotSayOver(hit && hit.sp ? hit.sp : null);
       if (!hit) return;
       e.preventDefault();
       try { e.dataTransfer.dropEffect = 'move'; } catch (err) {}
     };
     document.addEventListener('dragenter', over, true);
     document.addEventListener('dragover', over, true);
+    /* Off the page altogether: the photo is over no spot. */
+    document.addEventListener('dragleave', function (e) {
+      if (!_spotDragLive()) return;
+      var out = !e.relatedTarget && (e.clientX <= 0 || e.clientY <= 0 ||
+        e.clientX >= window.innerWidth - 1 || e.clientY >= window.innerHeight - 1);
+      if (!out) return;
+      _spotBoxes.forEach(function (b) { b.node.classList.remove('mp-spot-over'); });
+      _spotSayOver(null);
+    }, true);
     document.addEventListener('drop', function (e) {
-      if (!_spotDrag) return;
+      if (!_spotDragLive()) return;
       var hit = _spotAt(e.clientX, e.clientY);
       if (!hit || !hit.sp) return;
       e.preventDefault(); e.stopPropagation();
