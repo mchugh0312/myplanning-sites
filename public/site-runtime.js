@@ -10416,6 +10416,26 @@
           try { if (_spotEdit) _spotSetDrag(!!e.data.on); } catch (err) {}
           return;
         }
+        /* Chrome does not deliver a drag that began in the editor to this page
+           at all (it keeps drags from crossing between sites inside one tab),
+           so the editor catches the drag over the preview itself and sends the
+           pointer's position here. This page says which spot that is, lights
+           it, and scrolls when the pointer nears the top or bottom edge. */
+        if (e.data.type === 'MP_SPOT_POINT') {
+          try {
+            if (!_spotEdit || !_spotDragLive()) return;
+            var px = Number(e.data.x), py = Number(e.data.y);
+            if (isFinite(py) && py >= 0) {
+              var edge = 56, vh = window.innerHeight;
+              if (py < edge) window.scrollBy(0, -28);
+              else if (py > vh - edge) window.scrollBy(0, 28);
+            }
+            var hitP = (isFinite(px) && isFinite(py) && px >= 0 && py >= 0) ? _spotAt(px, py) : null;
+            _spotBoxes.forEach(function (b) { b.node.classList.toggle('mp-spot-over', b === hitP); });
+            _spotSayOver(hitP && hitP.sp ? hitP.sp : null);
+          } catch (err) {}
+          return;
+        }
         if (e.data.type === 'MP_SCROLL_TO') {
           /* A scroll asked for in the same tick as a toggle would run before the
              section had been shown, and a scroll asked for while the payload is
