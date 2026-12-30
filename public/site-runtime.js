@@ -1442,7 +1442,7 @@
              `exact_match === false` specifically, not falsy: an older backend
              omits the field and must keep the previous behaviour rather than
              start asking about every match. */
-          rejectGuest('ambiguous', 'Is this you? Pick your name to continue.');
+          rejectGuest('ambiguous', 'Is this you? Choose your name to continue.');
           // The row shape the ambiguous list already uses: id, name, hint.
           showAmbiguousMatches([{
             id: json.guest_id,
@@ -1452,7 +1452,7 @@
         } else if (json.found === true) {
           applyFoundGuest(json, name);
         } else if (json.ambiguous) {
-          rejectGuest('ambiguous', 'Multiple matches. Please pick yours below.');
+          rejectGuest('ambiguous', 'Multiple matches. Please choose yours below.');
           showAmbiguousMatches(json.matches || []);
         } else {
           rejectGuest('unknown',
@@ -1937,7 +1937,7 @@
       return;
     }
     if (!_rsvpState.guestId) {
-      rsvpNotice('Please pick your name from the list so we know which invitation is yours.');
+      rsvpNotice('Please choose your name from the list so we know which invitation is yours.');
       return;
     }
     if (!email) {
